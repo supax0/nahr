@@ -217,6 +217,84 @@ Found with nahr12 (std), from the Mac benchmark against axum (same machine,
 same load tool, `/plain`, 32 connections): axum 264 req/ms, std's server
 alone 64, Nahr 57. At 2 connections all three are equal (92-95).
 
+Checked on the 2026-11-30 SultanC3 tree:
+
+- Fixed: 46. std's request, header and request-context types and the server
+  settings derive `استنساخ`; `معالج_مسار_ويب<S>` and the map's and set's
+  function fields carry `+ إرسال + تزامن + مستقل`.
+- Fixed: 47. `من std.sync.channel استورد …` resolves; `src/routing/live.sn`
+  uses it again.
+- Fixed: 45. `--wave 9 --collisions` finds a function named `unit`.
+- All 17 tests pass, compiled and with `--interpret`; the 10 examples build;
+  the 3 benchmark servers check. The store benchmark matches the previous
+  tree with the patch (alternating runs on one machine), with every body as
+  expected.
+
+Checked on the 2026-11-30 tree (moves of non-Copy values):
+
+- Nahr needs no change. A read of a type that is not `Copy` now moves it,
+  and only a later use is an error (`SULTANC-OWNERSHIP-USE-AFTER-MOVE`).
+- Still open: 46 (the four std gaps are unchanged; all 10 examples fail
+  without them), 45 and 47. With the same std patch in a scratch copy, all
+  17 tests pass, compiled and with `--interpret`, the 10 examples build, the
+  3 benchmark servers check, and the store benchmark matches the previous
+  tree.
+
+Ported to the 2026-11-28 wave012 tree (syntax wave, traits, Send and Sync):
+
+- The syntax wave (`rename_tokens.py --wave 9`) rewrote 1,210 tokens:
+  `نوع T = {…};` → `بنية T {…}` (90), `نوع T = | A | B;` → `تعداد` (28),
+  `نتيجة.خطأ` → `نتيجة.فشل` (575), `void` → `unit`, `تابع_حلقة` → `استمر`,
+  `غير_آمن` → `خطر`. Nahr has no ranges, so the change of `a..b` to a
+  half-open range does not reach it.
+- 45. **`--wave 9 --collisions` finds nothing once the compiler already has
+  the new keywords.** The tool lexes with the current registry, where `سمة`,
+  `خطر` and `unit` are keyword tokens, so an identifier spelled so is not an
+  `ident` and is skipped (it reported 0 for Nahr). Renamed by hand: the
+  context getter `سمة` → `اقرأ_سمة` (pairing with `عين_سمة`; English
+  `context_get` unchanged), a test's local `خطر` → `المحقون`, the bench's
+  `unit` → `chunk`; std's exit `اخرج` → `اخرج_من_البرنامج`.
+- `Copy` and `Clone` are explicit: 41 Nahr types gained `@@اشتق(...)`
+  (`@@derive`), each one the compiler asked for (SULTANC-DERIVE-MISSING and
+  -MEMBER-NOT-IMPLEMENTED).
+- `Send`, `Sync` and `Detached` replace the thread-capture check. As in axum,
+  every function type Nahr stores carries `+ إرسال + تزامن + مستقل` (41
+  aliases and the router's wrapper closure), and the 22 generic functions on
+  the way to a thread take `S: إرسال + تزامن + مستقل`. The guide's new
+  "Thread safety" section says what this asks of an application.
+- A live session (WebSocket, stream) goes to its thread through a channel: a
+  spawned closure sees its captures only by reference, and the session must
+  own its transport to close it. The thread starts first, so when it cannot
+  the session still runs on the caller. Checked by hand: a WebSocket echo
+  and the five SSE ticks of `examples/en/live.sn`.
+- The access-log switch and the request-ID key and counter are writable
+  module variables read with atomic intrinsics, now inside `خطر`, as
+  std.http's shutdown flag is (a module variable cannot hold an atomic
+  struct: its initializer must be a constant literal).
+- `tests/run.sh` also checks the three benchmark servers now; they had been
+  missed.
+- 46. **std gaps that stop Nahr on this tree** (all 10 examples fail without
+  them):
+  1. `طلب_ويب<B>`, `رأس_ويب` and `سياق_طلب_ويب` (std/http/model.sn) do not
+     derive `استنساخ`, and Nahr clones requests (22 sites). The orphan rule
+     keeps Nahr from implementing it.
+  2. `إعداد_خادم_ويب` (std/http/server.sn) does not derive `استنساخ`.
+  3. std's handler type `معالج_مسار_ويب<S>` (std/http/router.sn) is a plain
+     `دالة(...)`, so `موجه_ويب<S>` is never `Send`, and no router built on it
+     can go to a worker thread.
+  4. `الخريطة<م, ق>` keeps its hash and equality functions as plain
+     `دالة(...)` fields (alloc/collections/map.sn, and set.sn), so no map is
+     `Send`; Nahr's rate limiter keeps one behind `مشترك<قفل<…>>`.
+  With those changes in a scratch copy of std (20 lines, in 5 files), all 17
+  tests pass, compiled and with `--interpret`, the 10 examples build, the 3
+  benchmark servers check, and the store benchmark and in-process numbers
+  match the previous tree. `عنوان_مقبس` does not derive `استنساخ` either;
+  the store's load test shares one through `مشترك` instead.
+- 47. `من std.sync.atomic استورد …` (and `std.sync.channel`) fails with
+  SULTANC-MODULE-NOT-FOUND while `استورد std.sync.atomic;` and
+  `من std.sync استورد …` work: `from` does not follow a module that a root
+  file declares or re-exports. Also on the previous tree.
+
 Checked on the 2026-11-25 13bcb36 (text slices and views) tree:
 
 - Fixed: 44. `./build.sh --enable-llvm` builds from a fresh checkout: it now

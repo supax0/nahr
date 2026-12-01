@@ -17,13 +17,13 @@ from nahr.testing import
 عرف لم_يتحقق(الفحص: نص): نتيجة عدد, فشل {
     ليكن الأجزاء: متجه نص = [«لم يتحقق: », الفحص];
     ليكن لا_شيء: نص = «»;
-    أرجع نتيجة.خطأ(فشل_من(صل_النصوص(&الأجزاء, &لا_شيء)));
+    أرجع نتيجة.فشل(فشل_من(صل_النصوص(&الأجزاء, &لا_شيء)));
 }
 
 @@json
-type item = { name: string, price: int, tags: vector string, note: option string };
+struct item { name: string, price: int, tags: vector string, note: option string }
 
-type app = { label: string };
+struct app { label: string }
 
 def create(state: &app, req: &request, params: &path_params): response {
     match read_json_with(req, from_json__item) with

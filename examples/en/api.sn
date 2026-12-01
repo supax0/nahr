@@ -49,9 +49,9 @@ def greet(state: &int, name: string, lang: option string): response {
     return text_response(200, &body);
 }
 
-type info = { name: string, version: string, routes: int };
+struct info { name: string, version: string, routes: int }
 
-def encode_info(value: &info, out: &mutable json_writer): void {
+def encode_info(value: &info, out: &mutable json_writer): unit {
     json_begin_object(out);
     let name: string = "name";
     let version: string = "version";

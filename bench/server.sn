@@ -28,16 +28,16 @@ from nahr.json import json_writer, json_begin_object, json_end_object, json_stri
 from nahr.middleware import json_errors, request_id, rate_limit, global_key, rate_limit_key, compression;
 from nahr.serve import serve_on, serve_on_parallel, serve_on_evented, serve_error, serve_error_text;
 
-type bench_state = { large: string };
+struct bench_state { large: string }
 
 def plain(state: &bench_state, req: &request, params: &path_params): response {
     let body: string = "ok";
     return text_response(200, &body);
 }
 
-type item = { name: string, id: int };
+struct item { name: string, id: int }
 
-def encode_item(value: &item, out: &mutable json_writer): void {
+def encode_item(value: &item, out: &mutable json_writer): unit {
     let name: string = "name";
     let id: string = "id";
     json_begin_object(out);
@@ -117,8 +117,8 @@ def ok(registered: result uint, routing_error): bool {
 
 
 def main(): int {
-    let unit: string = "0123456789abcdef";
-    let state: bench_state = { large: repeat_text(&unit, 4096) };
+    let chunk: string = "0123456789abcdef";
+    let state: bench_state = { large: repeat_text(&chunk, 4096) };
     let app: mutable router<bench_state> = new_router(state);
 
     let id_key: string = "id";
@@ -169,7 +169,7 @@ def main(): int {
     | result.ok(code) -> { return code; };
 }
 
-def report_error(e: &serve_error): void {
+def report_error(e: &serve_error): unit {
     let parts: vector string = ["nahr bench: server failed: ", serve_error_text(e)];
     println(join_parts(&parts));
 }

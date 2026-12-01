@@ -26,7 +26,7 @@ from nahr.live import
 from nahr.sse import sse_event, new_sse_event, sse_event_set_type, sse_event_set_id;
 from nahr.serve import serve_on, serve_on_parallel, serve_on_evented;
 
-type app = { name: string };
+struct app { name: string }
 
 def page(state: &app, req: &request, params: &path_params): response {
     // The page is compiled into the binary (embed_file reads it at build time).
@@ -35,7 +35,7 @@ def page(state: &app, req: &request, params: &path_params): response {
 }
 
 // One connection: echo every text message until "bye" or the client closes.
-def echo(state: &app, req: &request, params: &path_params, conn: &mutable websocket_connection): void {
+def echo(state: &app, req: &request, params: &path_params, conn: &mutable websocket_connection): unit {
     let hello: string = "connected to Nahr";
     let sent: bool = websocket_send_text(conn, &hello);
     let running: mutable bool = true;
@@ -62,7 +62,7 @@ def echo(state: &app, req: &request, params: &path_params, conn: &mutable websoc
 }
 
 // Five "tick" events, one a second; stops early if the client leaves.
-def ticks(state: &app, req: &request, params: &path_params, stream: &mutable response_stream): void {
+def ticks(state: &app, req: &request, params: &path_params, stream: &mutable response_stream): unit {
     let i: mutable uint = 1;
     while (i <= 5) {
         let data: string = uint_to_text(i);

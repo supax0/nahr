@@ -23,9 +23,9 @@ def plain(state: &int, req: &request, params: &path_params): response {
     return text_response(200, &body);
 }
 
-type item = { name: string, id: int };
+struct item { name: string, id: int }
 
-def encode_item(value: &item, out: &mutable json_writer): void {
+def encode_item(value: &item, out: &mutable json_writer): unit {
     let name: string = "name";
     let id: string = "id";
     json_begin_object(out);
@@ -49,8 +49,8 @@ def echo(state: &int, body: string): response {
 }
 
 def large(state: &int, req: &request, params: &path_params): response {
-    let unit: string = "0123456789abcdef";
-    let body: string = repeat_text(&unit, 4096);
+    let chunk: string = "0123456789abcdef";
+    let body: string = repeat_text(&chunk, 4096);
     return text_response(200, &body);
 }
 
@@ -94,7 +94,7 @@ def build(with_middleware: bool): router<int> {
 }
 
 // Runs `count` requests and prints one table row.
-def run(app: &router<int>, label: string, req: &request, count: uint): void {
+def run(app: &router<int>, label: string, req: &request, count: uint): unit {
     let warm: mutable uint = 0;
     while (warm < count / 10) { let r: response = dispatch_test(app, req); warm := warm + 1; }
     let failures: mutable uint = 0;

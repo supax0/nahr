@@ -12,7 +12,8 @@ layer on top.
 
 > **Status:** early development (`0.1.0-dev`). The API may still change.
 > Nahr follows SultanC's main branch and needs a SultanC tree from
-> 2026-11-24 or later (the `ليكن` keyword).
+> 2026-11-28 (wave012) or later: the syntax wave, traits, and `Send` /
+> `Sync`.
 
 ## Contents
 
@@ -86,11 +87,11 @@ A complete application, in either language:
     ليكن الموجه: متغير موجه<عدد> = أنشئ_موجها(0);
     ليكن المسار: نص = «/»;
     طابق جلب(&متغير الموجه, &المسار, من_دالة(الصفحة_الأولى)) مع
-    | نتيجة.خطأ(_) -> { أرجع 1; }
+    | نتيجة.فشل(_) -> { أرجع 1; }
     | نتيجة.نجح(_) -> { };
     ليكن العنوان: نص = «127.0.0.1:8000»;
     طابق شغل_على(&العنوان, &الموجه) مع
-    | نتيجة.خطأ(_) -> { أرجع 2; }
+    | نتيجة.فشل(_) -> { أرجع 2; }
     | نتيجة.نجح(الرمز) -> { أرجع الرمز; };
 }
 ```

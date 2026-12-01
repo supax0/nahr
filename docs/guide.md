@@ -12,6 +12,7 @@ program.
 - [Packages](#packages)
 - [Routing](#routing)
 - [Configuration as data](#configuration-as-data)
+- [Thread safety](#thread-safety)
 - [Typed handlers](#typed-handlers)
 - [Decorators](#decorators)
 - [Middleware](#middleware)
@@ -62,9 +63,9 @@ router unchanged. Nesting `"/"` under `"/api"` serves `"/api"`.
 
 ## Configuration as data
 
-SultanC closures may capture only plain values: numbers, booleans and
-function values. A closure cannot hold a text name, a vector or a reference.
-Nahr is built around that rule:
+Nahr keeps configuration in records rather than in closures: a closure that
+the router stores captures nothing but numbers and function values, so every
+handler and middleware is cheap to copy between threads.
 
 - A **handler** (`معالج<S>`) is a record: a run function plus a vector of text
   arguments. `من_دالة(f)` wraps the canonical
@@ -85,6 +86,23 @@ Nahr is built around that rule:
 
 Function values (decoders, validators, loaders, observers) are plain, so
 extractors and middleware built from them work as before.
+
+## Thread safety
+
+The servers run handlers on several threads, so the application state and
+every function the router keeps must be safe to share, as in axum
+(`S: Clone + Send + Sync + 'static`):
+
+- The state type `S` of `موجه<S>` must be `إرسال + تزامن + مستقل`
+  (`Send + Sync + Detached`). Numbers, text, vectors, records of them,
+  `مشترك<T>` and `قفل<T>` of such types qualify; a raw pointer or a plain
+  function value in the state does not. The compiler names the field that
+  breaks it.
+- Every function type Nahr stores (`دالة_معالج<S>`, `دالة_وسيط<S>`,
+  `دالة_مقبس<S>`, ...) carries `+ إرسال + تزامن + مستقل`. A named function
+  always converts to it; a closure converts when everything it captures does.
+- A record copied by value, or cloned with `استنسخ`, needs
+  `@@اشتق(نسخ، استنساخ)` or `@@اشتق(استنساخ)` (`@@derive(Copy, Clone)`).
 
 ## Typed handlers
 
@@ -225,7 +243,7 @@ reverse proxy every request comes from the proxy, so key on the header it sets
 JSON with a streaming writer that inserts commas and escapes strings:
 
 ```sultan
-نوع مستخدم = { الاسم: نص, العمر: عدد };
+بنية مستخدم { الاسم: نص, العمر: عدد }
 
 عرف رمز_مستخدم(المستخدم: &مستخدم, الكاتب: &متغير كاتب_جسون): فراغ {
     ابدأ_كائنا(الكاتب);
@@ -249,7 +267,7 @@ serialize std.json documents with the same escaping.
 
 ```sultan
 @@json
-type item = { name: string, price: int, tags: vector string, note: option string };
+struct item { name: string, price: int, tags: vector string, note: option string }
 
 match read_json_with(req, from_json__item) with
 | result.ok(value) -> { return json_response_of(201, &value, to_json__item); }
@@ -359,7 +377,7 @@ Live routes keep their connection after the head, as FastAPI's
 ```
 
 ```sultan
-def echo(state: &app, req: &request, params: &path_params, conn: &mutable websocket_connection): void {
+def echo(state: &app, req: &request, params: &path_params, conn: &mutable websocket_connection): unit {
     match websocket_receive(conn) with
     | result.ok(message) -> {
         let text: string = message_text(&message);

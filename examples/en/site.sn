@@ -42,17 +42,18 @@ from nahr.template import
     text_value, int_value, list_value, object_value;
 from nahr.serve import serve_on, serve_on_parallel;
 
-type note = { id: uint, text: string };
+@@derive(Clone)
+struct note { id: uint, text: string }
 
 // Every server thread shares this: the counters are atomic, the notes are
 // behind a mutex.
-type site_state = {
+struct site_state {
     templates: templates,
     started: int,
     visits: atomic_u64,
     likes: atomic_u64,
     notes: mutex<vector note>
-};
+}
 
 def now(): int {
     match monotonic_time_ns() with

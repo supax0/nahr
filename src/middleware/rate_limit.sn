@@ -37,30 +37,31 @@
 // (x-forwarded-for, x-real-ip) instead; a header the client sets itself can
 // be changed by the client.
 
-عام نوع مفتاح_معدل<S> = دالة(&S, &طلب_ويب<متجه ط8>): نص;
+عام نوع مفتاح_معدل<S> = دالة(&S, &طلب_ويب<متجه ط8>): نص + إرسال + تزامن + مستقل;
 
 // One key's window: requests counted so far and when the window began.
-عام نوع حالة_مفتاح_معدل = {
+@@اشتق(نسخ، استنساخ)
+عام بنية حالة_مفتاح_معدل {
     العدد: طبيعي,
     البداية: عدد
-};
+}
 
 // Keys in a hash map, as governor's keyed limiter: a request costs one
 // lookup (and one insert for a new key), whatever the number of clients.
 // The map gives each key's slot in الحالات; slots of expired keys, swept at
 // most once per window, are reused, so the table stays bounded by the
 // clients seen in the last window.
-عام نوع جدول_معدل = {
+عام بنية جدول_معدل {
     الفهارس: خريطة_نص_فهرس,
     الحالات: متجه حالة_مفتاح_معدل,
     الحرة: متجه طبيعي,
     آخر_كنس: عدد
-};
+}
 
 عرف الآن(): عدد {
     طابق وقت_رتيب_نانو() مع
     | نتيجة.نجح(القيمة) -> { أرجع القيمة; }
-    | نتيجة.خطأ(_) -> { أرجع 0; };
+    | نتيجة.فشل(_) -> { أرجع 0; };
 }
 
 عرف جدول_معدل_جديد(اللحظة: عدد): جدول_معدل {

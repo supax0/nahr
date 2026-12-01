@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs Nahr's tests with `sultanc test`, then builds every example.
+# Runs Nahr's tests with `sultanc test`, builds every example and checks the
+# benchmark servers.
 #
 #   SULTANC_ROOT=/path/to/sultanc-repo tests/run.sh
 #
@@ -50,4 +51,19 @@ for source in "$tests_dir"/../examples/ar/*.sn "$tests_dir"/../examples/en/*.sn;
     fi
 done
 echo "examples: $built $what, $broken failed"
+
+# ———— benchmark servers: checked, so a change that breaks them shows here ————
+bench_graph=$tests_dir/../bench/package-graph.toml
+bench_ok=0
+bench_broken=0
+for source in "$tests_dir"/../bench/*.sn; do
+    source=$(cd "$(dirname "$source")" && pwd)/$(basename "$source")
+    name="bench-$(basename "$source" .sn)"
+    if (cd "$SULTANC_ROOT" && "$compiler" check --package-graph "$bench_graph" "$source") > "$out_dir/$name.log" 2>&1; then
+        echo "ok   $name (checked)"; bench_ok=$((bench_ok + 1))
+    else
+        echo "FAIL $name"; sed -n '1,20p' "$out_dir/$name.log"; bench_broken=$((bench_broken + 1)); status=1
+    fi
+done
+echo "bench: $bench_ok checked, $bench_broken failed"
 exit $status
