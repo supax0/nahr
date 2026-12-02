@@ -10,7 +10,7 @@ one program. Nahr runs on SultanC's standard `std.http` server: HTTP parsing,
 HTTP/2 and TLS stay in the standard library, and Nahr adds the application
 layer on top.
 
-> **Status:** early development (`0.1.0-dev`). The API may still change.
+> **Status:** early development (`0.1.1`). The API may still change.
 > Nahr follows SultanC's main branch and needs a SultanC tree from
 > 2026-11-28 (wave012) or later: the syntax wave, traits, and `Send` /
 > `Sync`.
