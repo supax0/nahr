@@ -7,15 +7,14 @@
 //   /static/*    style.css, app.js, favicon.svg
 //   anything else  a 404 page from the 404.html template
 //
-// The templates and files are in nahr/examples/site, shared with the Arabic
-// example. From the folder that holds nahr and sultanc:
+// The templates and files are in examples/site, shared with the Arabic
+// example.
 //
-//     (cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/site.sn" --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/site_en")
-//     ./site_en                      # http://127.0.0.1:8000
+//     supax run --example en_site                      # http://127.0.0.1:8000
 //
 // Environment: NAHR_SITE (the site folder), NAHR_PORT, NAHR_RELOAD=1 to read
 // the templates again on every request while developing, NAHR_SERIAL=1 for
-// one thread (the interpreter).
+// one thread.
 from std.text import texts_equal, join, trim, strip_prefix;
 from std.env import get_environment_variable;
 from std.io import println;
@@ -23,7 +22,7 @@ from std.sync import
     atomic_u64, atomic_u64_new, atomic_u64_load, atomic_u64_fetch_add, memory_ordering,
     mutex, mutex_new, with_lock;
 from std.time import monotonic_time_ns;
-from std.http import http_request, http_response;
+from http.model import http_request, http_response;
 from nahr.routing import
     router, new_router, get, post, layer, middleware,
     serve_dir_with, static_config, default_static_config, routing_error;
@@ -212,11 +211,11 @@ def page(state: &site_state, english: bool): response {
     return template_response(&(*state).templates, "index.html", &context);
 }
 
-def arabic(state: &site_state, req: &request, params: &path_params): response {
+def arabic(state: &site_state, _req: &request, _params: &path_params): response {
     return page(state, false);
 }
 
-def english(state: &site_state, req: &request, params: &path_params): response {
+def english(state: &site_state, _req: &request, _params: &path_params): response {
     return page(state, true);
 }
 
@@ -246,7 +245,7 @@ def add_note(items: &mutable vector note, text: string): uint {
 }
 
 // POST /notes, then 303 back to the page in the same language.
-def add_from_form(state: &site_state, req: &request, params: &path_params): response {
+def add_from_form(state: &site_state, req: &request, _params: &path_params): response {
     let target: mutable string = "/";
     match form(req) with
     | result.err(_) -> { let body: string = "Bad Request"; return text_response(400, &body); }
@@ -256,7 +255,7 @@ def add_from_form(state: &site_state, req: &request, params: &path_params): resp
         let raw: string = form_value(&fields, "text");
         let text: string = trim(&raw);
         if (length(text) > 0 && length(text) <= 1200) {
-            let ignored: uint = with_lock(
+            let _ignored: uint = with_lock(
                 &(*state).notes,
                 fn(items: &mutable vector note): uint -> add_note(items, clone(&text))
             );
@@ -270,7 +269,7 @@ def add_from_form(state: &site_state, req: &request, params: &path_params): resp
 // ---- JSON API ----
 
 // GET /api/status
-def status(state: &site_state, req: &request, params: &path_params): response {
+def status(state: &site_state, _req: &request, _params: &path_params): response {
     let count: uint = with_lock(
         &(*state).notes,
         fn(items: &mutable vector note): uint -> length(*items) as uint
@@ -294,7 +293,7 @@ def status(state: &site_state, req: &request, params: &path_params): response {
 }
 
 // POST /api/like
-def like(state: &site_state, req: &request, params: &path_params): response {
+def like(state: &site_state, _req: &request, _params: &path_params): response {
     let likes: u64 = atomic_u64_fetch_add(&(*state).likes, 1 as u64, memory_ordering.relaxed()) + 1;
     let writer: mutable json_writer = new_json_writer();
     json_begin_object(&mutable writer);
@@ -325,7 +324,7 @@ def registered(outcome: result uint, routing_error): bool {
 }
 
 def main(): int {
-    let site: string = env_or("NAHR_SITE", "nahr/examples/site");
+    let site: string = env_or("NAHR_SITE", "examples/site");
     let port: string = env_or("NAHR_PORT", "8000");
     let template_dir: string = concat(clone(&site), "/templates");
     let public_dir: string = concat(clone(&site), "/public");
@@ -334,7 +333,7 @@ def main(): int {
     match load_templates(template_dir) with
     | result.ok(value) -> { loaded := value; }
     | result.err(error) -> {
-        let ignored: result int, int = println(template_error_text(&error));
+        let _ignored: result int, int = println(template_error_text(&error));
         return 1;
     };
     let reload: string = env_or("NAHR_RELOAD", "");

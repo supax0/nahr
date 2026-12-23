@@ -3,8 +3,8 @@ from std.error import Error, error_new;
 from std.text import join;
 from std.text import texts_equal;
 from nahr.routing import router, new_router, get, layer;
-from nahr.handler import request, from_fn, with_extractor;
-from nahr.extract import extractor, path_params, extract_path;
+from nahr.handler import with_extractor;
+from nahr.extract import extractor, extract_path;
 from nahr.response import response;
 from nahr.body import text_response;
 from nahr.middleware import compression;
@@ -18,7 +18,7 @@ def check_failed(check: string): result int, Error {
     return result.err(error_new(join(&parts, &none)));
 }
 
-def hello(state: &int, name: string): response {
+def hello(_state: &int, name: string): response {
     return text_response(200, &name);
 }
 

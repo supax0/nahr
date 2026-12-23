@@ -1,0 +1,77 @@
+من ويب.نموذج استورد طلب_ويب، استجابة_ويب;
+من ويب.ترويسات استورد أول_قيمة_رأس_ويب;
+من ويب.جسم استورد استجابة_نص_ويب;
+
+استورد المكتبة.نصوص.مقارنة;
+استورد نهر.وسطاء.origin;
+استورد نهر.توجيه.router;
+
+// Cross-site request forgery protection from the headers browsers send, as
+// Go's http.CrossOriginProtection and tower-http's CsrfLayer. No token is
+// needed. A request passes when one of these holds, otherwise it gets 403:
+//
+//   1. its method is GET, HEAD or OPTIONS (they must not change anything);
+//   2. its Origin is one of الأصول_الموثوقة, byte for byte;
+//   3. Sec-Fetch-Site is "same-origin" or "none";
+//   4. it has neither Sec-Fetch-Site nor Origin: not a browser's request;
+//   5. it has no Sec-Fetch-Site and its Origin names the request's host.
+//
+// A proxy in front must pass Host and Origin on unchanged.
+
+عرف طريقة_آمنة(الطريقة: &نص): منطقي {
+    أرجع نصان_متساويان(الطريقة، &«GET») || نصان_متساويان(الطريقة، &«HEAD»)
+        || نصان_متساويان(الطريقة، &«OPTIONS»);
+}
+
+// A header's value; an empty one counts as absent, so both are «».
+عرف قيمة_رأس(الطلب: &طلب_ويب<متجه ط8>، الاسم: &نص): نص {
+    طابق أول_قيمة_رأس_ويب(&(*الطلب).الرؤوس، الاسم) مع
+    | اختياري.موجود(القيمة) -> { أرجع القيمة; }
+    | اختياري.لا_شيء -> { أرجع «»; };
+}
+
+// Whether الطلب passes the rules above.
+عام عرف طلب_من_الموقع_نفسه(الطلب: &طلب_ويب<متجه ط8>، الأصول_الموثوقة: &متجه نص): منطقي {
+    إذا (طريقة_آمنة(&(*الطلب).الطريقة)) { أرجع صواب; };
+    ليكن الأصل: نص = قيمة_رأس(الطلب، &«origin»);
+    إذا (الطول(الأصل) > 0 && أصل_في_قائمة(الأصول_الموثوقة، &الأصل)) { أرجع صواب; };
+    ليكن الموقع: نص = قيمة_رأس(الطلب، &«sec-fetch-site»);
+    إذا (الطول(الموقع) > 0) {
+        أرجع نصان_متساويان(&الموقع، &«same-origin») || نصان_متساويان(&الموقع، &«none»);
+    };
+    أرجع الطول(الأصل) == 0 || أصل_الخادم_نفسه(الطلب، &الأصل);
+}
+
+عرف نفذ_منع_التزوير<S>(
+    الأصول_الموثوقة: &متجه نص،
+    الطلب: &طلب_ويب<متجه ط8>،
+    التالي: &التالي<S>
+): استجابة_ويب<متجه ط8> {
+    إذا (!طلب_من_الموقع_نفسه(الطلب، الأصول_الموثوقة)) {
+        أرجع استجابة_نص_ويب(403، &«Cross-origin request refused»);
+    };
+    أرجع تابع(التالي، الطلب);
+}
+
+// Refuses requests that another site makes a browser send. الأصول_الموثوقة
+// lists the other origins that may ("https://admin.example.com"), as a
+// browser writes them: lower-case host, no default port, no last "/". One
+// that no browser could send is an error.
+عام عرف منع_تزوير_الطلبات<S>(الأصول_الموثوقة: &متجه نص): نتيجة وسيط<S>، خطأ_أصل {
+    ليكن الأصول: متغير متجه نص = [];
+    لكل الأصل في الأصول_الموثوقة {
+        ليكن الصالح: نص = تحقق_من_أصل(الأصل)?;
+        ألحق(الأصول، الصالح);
+    }
+    ليكن التنفيذ: تنفيذ_وسيط<S> = دالة(
+        المعطيات: &متجه نص،
+        _الإزاحة: طبيعي،
+        _الحالة: &S،
+        الطلب: &طلب_ويب<متجه ط8>،
+        التالي: &التالي<S>
+    ): استجابة_ويب<متجه ط8> -> نفذ_منع_التزوير(المعطيات، الطلب، التالي);
+    أرجع نتيجة.نجح(وسيط_بمعطيات(التنفيذ، الأصول));
+}
+
+عام مرادف csrf_protection = منع_تزوير_الطلبات;
+عام مرادف is_same_site_request = طلب_من_الموقع_نفسه;

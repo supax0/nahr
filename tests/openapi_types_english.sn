@@ -1,0 +1,105 @@
+// OpenAPI schemas made from types.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.text import contains, texts_equal;
+import json.derive;
+from nahr.routing import router, new_router;
+from nahr.openapi import
+    api_document, new_document, register_type, register_schema, schema_definition, missing_types, openapi_json,
+    type_schema_error, nest_documented;
+
+@@derive(Json)
+struct address { city: string, lines: vector string }
+
+@@derive(Json)
+enum role { admin, member, guest of string }
+
+@@derive(Json)
+struct user {
+    id: uint,
+    name: string,
+    score: f64,
+    active: bool,
+    nickname: option string,
+    role: role,
+    home: option address,
+    others: vector address,
+    marks: vector option int
+}
+
+def document(): api_document { return new_document(&"API", &"1"); }
+
+def added(doc: &mutable api_document, name: string, component: string, fields: vector json_schema_field): unit {
+    match register_type(doc, &name, &component, fields) with
+    | result.ok(_) -> { }
+    | result.err(_) -> { panic("register_type"); };
+}
+
+def json_of(doc: &api_document): string {
+    match openapi_json(doc) with | result.ok(text) -> { return text; } | result.err(_) -> { panic("openapi_json"); };
+}
+
+@@test
+def a_type_becomes_its_schema(): unit {
+    let doc: mutable api_document = document();
+    added(&mutable doc, "user", "User", json_schema__user());
+    added(&mutable doc, "address", "Address", json_schema__address());
+    added(&mutable doc, "role", "Role", json_schema__role());
+    let text: string = json_of(&doc);
+    assert(contains(&text, &"\"User\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"score\":{\"type\":\"number\"},\"active\":{\"type\":\"boolean\"}"));
+    // An option may be missing or null.
+    assert(contains(&text, &"\"nickname\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}"));
+    assert(contains(&text, &"\"home\":{\"anyOf\":[{\"$ref\":\"#/components/schemas/Address\"},{\"type\":\"null\"}]}"));
+    assert(contains(&text, &"\"required\":[\"id\",\"name\",\"score\",\"active\",\"role\",\"others\",\"marks\"]"));
+    assert(contains(&text, &"\"role\":{\"$ref\":\"#/components/schemas/Role\"}"));
+    assert(contains(&text, &"\"others\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/components/schemas/Address\"}}"));
+    assert(contains(&text, &"\"marks\":{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"null\"}]}}"));
+    assert(contains(&text, &"\"Address\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"city\",\"lines\"]}"));
+    assert(contains(&text, &"\"Role\":{\"oneOf\":[{\"type\":\"string\",\"enum\":[\"admin\",\"member\",\"guest\"]},{\"type\":\"object\""));
+    assert(length(missing_types(&doc)) == 0);
+}
+
+@@test
+def a_type_that_is_missing_is_named(): unit {
+    let doc: mutable api_document = document();
+    added(&mutable doc, "user", "User", json_schema__user());
+    let missing: vector string = missing_types(&doc);
+    assert(length(missing) == 2);
+    assert(texts_equal(&missing[0], &"role"));
+    assert(texts_equal(&missing[1], &"address"));
+}
+
+@@test
+def a_wrong_component_is_an_error(): unit {
+    let doc: mutable api_document = document();
+    added(&mutable doc, "user", "User", json_schema__user());
+    // The same type again is no error, another one with its name is.
+    added(&mutable doc, "user", "User", json_schema__user());
+    match register_type(&mutable doc, &"address", &"User", json_schema__address()) with
+    | result.err(type_schema_error.duplicate) -> { }
+    | _ -> { panic("a duplicate name"); };
+    match register_type(&mutable doc, &"address", &"عنوان", json_schema__address()) with
+    | result.err(type_schema_error.invalid_name) -> { }
+    | _ -> { panic("a name that OpenAPI does not allow"); };
+    match register_type(&mutable doc, &"address", &"", json_schema__address()) with
+    | result.err(type_schema_error.invalid_name) -> { }
+    | _ -> { panic("an empty name"); };
+    match register_schema(&mutable doc, schema_definition(&"User")) with
+    | result.ok(_) -> { panic("a schema with the name of a type"); }
+    | result.err(_) -> { };
+}
+
+@@test
+def nested_documents_share_types(): unit {
+    let doc: mutable api_document = document();
+    let routes: mutable router<int> = new_router(0);
+    added(&mutable doc, "address", "Address", json_schema__address());
+    let part: mutable api_document = document();
+    added(&mutable part, "address", "Address", json_schema__address());
+    added(&mutable part, "role", "Role", json_schema__role());
+    match nest_documented(&mutable routes, &mutable doc, &"/api", &new_router(0), &part) with
+    | result.ok(_) -> { }
+    | result.err(_) -> { panic("nest_documented"); };
+    let text: string = json_of(&doc);
+    assert(contains(&text, &"\"Address\":{") && contains(&text, &"\"Role\":{"));
+}

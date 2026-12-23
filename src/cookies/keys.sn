@@ -1,0 +1,91 @@
+من تشفير.ملخص استورد هكدف_شا256;
+من تشفير.كلمات استورد امسح_بايتات_تشفير;
+من ترميز_البيانات.قاعدة64 استورد رمز_قاعدة64_عنوانية;
+
+من المكتبة.نظام_التشغيل.عشوائية استورد املأ_بايتات_عشوائية_النظام;
+من المكتبة.نصوص استورد بايتات_من_نص;
+من المكتبة.عمليات استورد إنهيار;
+
+// The keys behind signed and encrypted cookies (signed.sn) and encrypted
+// sessions, as Django's SECRET_KEY with SECRET_KEY_FALLBACKS: the first
+// secret signs and encrypts, the others are only accepted when reading.
+//
+// To change a secret, put the new one first and keep the old one behind it
+// until the cookies made with it have expired. A secret is at least 32 bytes
+// from a random source (أنشئ_سرا_عشوائيا prints one); keep it out of the
+// source code.
+
+// What one secret gives: separate keys for each use (HKDF-SHA256, RFC 5869),
+// as Rust's cookie crate derives them.
+@@اشتق(استنساخ)
+بنية مفتاحا_كعكات {
+    التوقيع: متجه ط8،
+    التشفير: متجه ط8
+}
+
+@@اشتق(استنساخ)
+عام بنية حلقة_مفاتيح {
+    المفاتيح: متجه مفتاحا_كعكات
+}
+
+عام تعداد خطأ_مفاتيح {
+    // No secret at all.
+    لا_أسرار،
+    // The secret at this position has fewer than 32 bytes.
+    سر_قصير بنوع طبيعي،
+}
+
+عرف مشتق(السر: &متجه ط8، الغرض: نص): متجه ط8 {
+    ليكن بلا_ملح: متجه ط8 = [];
+    ليكن المعلومات: متجه ط8 = بايتات_من_نص(الغرض);
+    طابق هكدف_شا256(&بلا_ملح، السر، &المعلومات، 32) مع
+    | اختياري.موجود(المفتاح) -> { أرجع المفتاح; }
+    // HKDF gives none only above 255 times the hash's 32 bytes.
+    | اختياري.لا_شيء -> { إنهيار(«HKDF-SHA256 gave no key of 32 bytes»); };
+}
+
+// The key ring of الأسرار, the current secret first. An empty list or a
+// short secret is an error: an application must not start with it.
+عام عرف أنشئ_حلقة_مفاتيح(الأسرار: &متجه نص): نتيجة حلقة_مفاتيح، خطأ_مفاتيح {
+    إذا (الطول(*الأسرار) == 0) { أرجع نتيجة.فشل(خطأ_مفاتيح.لا_أسرار()); };
+    ليكن المفاتيح: متغير متجه مفتاحا_كعكات = [];
+    ليكن ف: متغير طبيعي = 0;
+    طالما (ف < (الطول(*الأسرار) مثل طبيعي)) {
+        إذا (الطول((*الأسرار)[ف]) < 32) { أرجع نتيجة.فشل(خطأ_مفاتيح.سر_قصير(ف)); };
+        ليكن السر: متغير متجه ط8 = بايتات_من_نص(استنسخ(&(*الأسرار)[ف]));
+        ليكن الزوج: مفتاحا_كعكات = {
+            التوقيع: مشتق(&السر، «nahr cookie signing HMAC-SHA256»)،
+            التشفير: مشتق(&السر، «nahr cookie encryption ChaCha20-Poly1305»)
+        };
+        امسح_بايتات_تشفير(&متغير السر);
+        ألحق(المفاتيح، الزوج);
+        ف := ف + 1;
+    }
+    ليكن الناتج: حلقة_مفاتيح = { المفاتيح: المفاتيح };
+    أرجع نتيجة.نجح(الناتج);
+}
+
+// العدد bytes from the operating system's random source; none if it fails.
+عام عرف بايتات_عشوائية(العدد: طبيعي): اختياري متجه ط8 {
+    ليكن البايتات: متغير متجه ط8 = [];
+    طالما ((الطول(البايتات) مثل طبيعي) < العدد) { ألحق(البايتات، 0); }
+    طابق املأ_بايتات_عشوائية_النظام(&متغير البايتات) مع
+    | نتيجة.فشل(_) -> { أرجع اختياري.لا_شيء(); }
+    | نتيجة.نجح(_) -> { أرجع اختياري.موجود(البايتات); };
+}
+
+// A new secret for أنشئ_حلقة_مفاتيح: 32 random bytes in base64url. None when
+// the operating system gives no random bytes.
+عام عرف أنشئ_سرا_عشوائيا(): اختياري نص {
+    طابق بايتات_عشوائية(32) مع
+    | اختياري.موجود(البايتات) -> { أرجع اختياري.موجود(رمز_قاعدة64_عنوانية(&البايتات)); }
+    | اختياري.لا_شيء -> { أرجع اختياري.لا_شيء(); };
+}
+
+عام مرادف key_ring = حلقة_مفاتيح;
+عام مرادف key_ring_error = خطأ_مفاتيح;
+عام مرادف key_ring_error.no_secrets = خطأ_مفاتيح.لا_أسرار;
+عام مرادف key_ring_error.short_secret = خطأ_مفاتيح.سر_قصير;
+عام مرادف new_key_ring = أنشئ_حلقة_مفاتيح;
+عام مرادف random_bytes = بايتات_عشوائية;
+عام مرادف new_random_secret = أنشئ_سرا_عشوائيا;

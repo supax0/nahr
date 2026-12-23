@@ -1,0 +1,250 @@
+// Live connections over a real socket: a WebSocket and a stream mounted with
+// nest, the message limit, and the versions a stream refuses.
+from std.net import
+    parse_socket_addr, tcp_listener, tcp_bind, tcp_accept,
+    tcp_listener_local_addr, socket_addr, tcp_stream, tcp_connect, tcp_read, tcp_write,
+    tcp_stream_set_option, receive_timeout_ms;
+from std.sync import arc, arc_new, arc_get;
+from std.thread import spawn;
+from std.time import sleep_ns;
+from std.text import bytes_from_text, from_bytes, contains;
+from std.debug.assert import assert;
+from std.process import panic;
+from http.model import http_service;
+from http.limits import http_limits, default_http_limits;
+from http.transport import http_transport;
+from http.handover import connection_handover;
+from http.server import serve_http_connection_with_handover;
+from http.websocket_frame import websocket_encode_frame;
+from nahr.routing import router, new_router, nest, websocket_route, sse_route;
+from nahr.handler import request;
+from nahr.extract import path_params, path_param;
+from nahr.live import
+    websocket_connection, websocket_receive, websocket_send_text, websocket_set_message_limit,
+    message_text, response_stream, stream_send_event;
+from nahr.log import log_config_from_env;
+from http.shutdown import request_http_shutdown;
+from nahr.serve import serve_on, serve_on_parallel, logged_service, nahr_handover, tls_config_for_router;
+from tls.config import tls_server_identity_pkcs12, tls_server_config, tls_server_config_new, tls_server_config_set_protocols;
+from nahr.sse import new_sse_event;
+
+// Echoes text messages of at most 100 bytes, after the room's name.
+def echo(_state: &int, _req: &request, params: &path_params, connection: &mutable websocket_connection): unit {
+    websocket_set_message_limit(connection, 100);
+    match path_param(params, &"room") with
+    | result.ok(room) -> { let _sent: bool = websocket_send_text(connection, &room); }
+    | result.err(_) -> { };
+    while (true) {
+        match websocket_receive(connection) with
+        | result.ok(message) -> { let _sent: bool = websocket_send_text(connection, &message_text(&message)); }
+        | result.err(_) -> { return; };
+    }
+}
+
+def ticks(_state: &int, _req: &request, _params: &path_params, stream: &mutable response_stream): unit {
+    let _sent: bool = stream_send_event(stream, &new_sse_event(&"tick"));
+}
+
+def app(): router<int> {
+    let live: mutable router<int> = new_router(0);
+    match websocket_route(&mutable live, &"/rooms/{room}", echo) with
+    | result.ok(_) -> { } | result.err(_) -> { panic("websocket_route"); };
+    match sse_route(&mutable live, &"/ticks", ticks) with
+    | result.ok(_) -> { } | result.err(_) -> { panic("sse_route"); };
+    let main: mutable router<int> = new_router(0);
+    match nest(&mutable main, &"/live", &live) with
+    | result.ok(_) -> { } | result.err(_) -> { panic("nest"); };
+    return main;
+}
+
+// Serves one connection of the listener.
+def serve_one(listener: &arc<tcp_listener>): unit {
+    match tcp_accept(arc_get(listener)) with
+    | result.err(_) -> { }
+    | result.ok(stream) -> {
+        let main: router<int> = app();
+        let limits: http_limits = default_http_limits();
+        let service: http_service<router<int>, vector u8, vector u8> = logged_service(log_config_from_env());
+        let handover: connection_handover<router<int> > = nahr_handover();
+        match serve_http_connection_with_handover(http_transport.tcp(stream), &limits, &main, service, handover) with
+        | result.ok(_) -> { } | result.err(_) -> { };
+    };
+}
+
+// A connection to a server that serves this one connection.
+def connect(): tcp_stream {
+    let listener: tcp_listener;
+    match parse_socket_addr(&"127.0.0.1:0") with
+    | result.err(_) -> { panic("address"); }
+    | result.ok(address) -> {
+        match tcp_bind(&address, 8) with
+        | result.err(_) -> { panic("bind"); }
+        | result.ok(bound) -> { listener := bound; };
+    };
+    let address: socket_addr;
+    match tcp_listener_local_addr(&listener) with
+    | result.err(_) -> { panic("local address"); }
+    | result.ok(local) -> { address := local; };
+    let shared: arc<tcp_listener> = arc_new(listener);
+    match spawn(fn(): unit -> serve_one(&shared)) with
+    | result.err(_) -> { panic("spawn"); }
+    | result.ok(_) -> { };
+    match tcp_connect(&address) with
+    | result.err(_) -> { panic("connect"); }
+    | result.ok(stream) -> {
+        let _set: result int, int = tcp_stream_set_option(&stream, receive_timeout_ms(3000));
+        return stream;
+    };
+}
+
+def send_bytes(stream: &tcp_stream, bytes: &vector u8): unit {
+    match tcp_write(stream, bytes, 0, length(*bytes) as int) with
+    | result.ok(count) -> { assert(count == (length(*bytes) as int)); }
+    | result.err(_) -> { panic("write"); };
+}
+
+def send_text(stream: &tcp_stream, text: string): unit { send_bytes(stream, &bytes_from_text(text)); }
+
+// Everything the server sends until it closes or 3 seconds pass.
+def read_all(stream: &tcp_stream): vector u8 {
+    let all: mutable vector u8 = [];
+    let buffer: mutable vector u8 = repeated(0, 4096);
+    while (true) {
+        match tcp_read(stream, &mutable buffer, 0, 4096) with
+        | result.err(_) -> { panic("the server neither answered nor closed"); }
+        | result.ok(count) -> {
+            if (count == 0) { return all; };
+            let i: mutable uint = 0;
+            while (i < (count as uint)) { append(all, buffer[i]); i := i + 1; }
+        };
+    }
+    return all;
+}
+
+def repeated(value: u8, count: uint): vector u8 {
+    let out: mutable vector u8 = [];
+    while ((length(out) as uint) < count) { append(out, value); }
+    return out;
+}
+
+def open_room(stream: &tcp_stream): unit {
+    send_text(stream, "GET /live/rooms/north HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+}
+
+def frame(opcode: u8, payload: vector u8): vector u8 {
+    let out: mutable vector u8 = [];
+    websocket_encode_frame(&mutable out, true, opcode, &payload, option.some([1, 2, 3, 4]));
+    return out;
+}
+
+// Whether all holds part.
+def holds(all: &vector u8, part: &vector u8): bool {
+    let size: uint = length(*part) as uint;
+    let i: mutable uint = 0;
+    while (i + size <= (length(*all) as uint)) {
+        let j: mutable uint = 0;
+        while (j < size && (*all)[i + j] == (*part)[j]) { j := j + 1; }
+        if (j == size) { return true; };
+        i := i + 1;
+    }
+    return false;
+}
+
+@@test
+def a_nested_websocket_stays_open(): unit {
+    let stream: tcp_stream = connect();
+    open_room(&stream);
+    send_bytes(&stream, &frame(0x9, [0x70]));                // ping "p"
+    send_bytes(&stream, &frame(0x1, [0x68, 0x69]));          // text "hi"
+    send_bytes(&stream, &frame(0x8, [0x03, 0xE8]));          // close 1000
+    let all: vector u8 = read_all(&stream);
+    assert(contains(&from_bytes(&all), &"HTTP/1.1 101"));
+    assert(holds(&all, &[0x81, 5, 0x6E, 0x6F, 0x72, 0x74, 0x68]));   // text "north", its path parameter
+    assert(holds(&all, &[0x8A, 1, 0x70]));                           // pong "p"
+    assert(holds(&all, &[0x81, 2, 0x68, 0x69]));                     // text "hi"
+    assert(holds(&all, &[0x88, 2, 0x03, 0xE8]));                     // close 1000
+}
+
+// One final frame larger than the limit is refused with 1009.
+@@test
+def a_message_over_the_limit_is_refused(): unit {
+    let stream: tcp_stream = connect();
+    open_room(&stream);
+    send_bytes(&stream, &frame(0x1, repeated(0x61, 101)));
+    let all: vector u8 = read_all(&stream);
+    assert(holds(&all, &[0x03, 0xF1]));
+    assert(!holds(&all, &repeated(0x61, 101)));
+}
+
+// So is a frame that only announces a huge length, before its bytes come.
+@@test
+def an_announced_length_over_the_limit_is_refused(): unit {
+    let stream: tcp_stream = connect();
+    open_room(&stream);
+    send_bytes(&stream, &[0x82, 0xFF, 0, 0, 0, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3, 4]);
+    assert(holds(&read_all(&stream), &[0x03, 0xF1]));
+}
+
+@@test
+def a_nested_stream_is_written(): unit {
+    let stream: tcp_stream = connect();
+    send_text(&stream, "GET /live/ticks HTTP/1.1\r\nHost: a\r\n\r\n");
+    let text: string = from_bytes(&read_all(&stream));
+    assert(contains(&text, &"text/event-stream"));
+    assert(contains(&text, &"data: tick\n\n"));
+    assert(contains(&text, &"0\r\n\r\n"));
+}
+
+// Chunks exist in HTTP/1.1 only (RFC 9112 6.1).
+@@test
+def a_stream_refuses_http_1_0(): unit {
+    let stream: tcp_stream = connect();
+    send_text(&stream, "GET /live/ticks HTTP/1.0\r\nHost: a\r\n\r\n");
+    assert(contains(&from_bytes(&read_all(&stream)), &" 505 "));
+}
+
+// The protocols offered to a TLS client: HTTP/2 only where every route works
+// over it, unless the application lists its own.
+@@test
+def tls_offers_http_2_unless_the_router_streams(): unit {
+    let own: mutable tls_server_config = tls_server_config_new(tls_server_identity_pkcs12([], ""));
+    let plain: router<int> = new_router(0);
+    assert(tls_config_for_router(&own, &plain).البروتوكولات == ["h2", "http/1.1"]);
+    assert(tls_config_for_router(&own, &app()).البروتوكولات == ["http/1.1"]);
+    tls_server_config_set_protocols(&mutable own, &["h2"]);
+    assert(tls_config_for_router(&own, &app()).البروتوكولات == ["h2"]);
+}
+
+// Connects until the server is up, asks it to stop, and wakes its workers.
+def stop_server(text: string): unit {
+    match parse_socket_addr(&text) with
+    | result.err(_) -> { panic("address"); }
+    | result.ok(address) -> {
+        let up: mutable bool = false;
+        while (!up) {
+            match tcp_connect(&address) with
+            | result.ok(_) -> { up := true; }
+            | result.err(_) -> { let _slept: result int, int = sleep_ns(20000000); };
+        }
+        request_http_shutdown();
+        for _ in 0..4 { match tcp_connect(&address) with | result.ok(_) -> { } | result.err(_) -> { }; }
+    };
+}
+
+// main returns what the serve function gives, so a clean stop is 0: another
+// exit code is a failure to a supervisor.
+@@test
+def a_clean_stop_is_zero(): unit {
+    match spawn(fn(): unit -> stop_server("127.0.0.1:38655")) with | result.ok(_) -> { } | result.err(_) -> { panic("spawn"); };
+    match serve_on(&"127.0.0.1:38655", &app()) with
+    | result.ok(code) -> { assert(code == 0); }
+    | result.err(_) -> { panic("serve_on"); };
+}
+
+@@test
+def a_clean_stop_of_the_pool_is_zero(): unit {
+    match spawn(fn(): unit -> stop_server("127.0.0.1:38656")) with | result.ok(_) -> { } | result.err(_) -> { panic("spawn"); };
+    match serve_on_parallel(&"127.0.0.1:38656", app(), 2) with
+    | result.ok(code) -> { assert(code == 0); }
+    | result.err(_) -> { panic("serve_on_parallel"); };
+}

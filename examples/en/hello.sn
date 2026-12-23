@@ -1,7 +1,6 @@
 // The smallest Nahr app: one GET route on 127.0.0.1:8000.
 //
-// From the folder that holds nahr and sultanc:
-//     (cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/hello.sn" --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/hello_en")
+//     supax run --example en_hello
 from nahr.routing import router, new_router, get;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params;
@@ -9,7 +8,7 @@ from nahr.response import response;
 from nahr.body import text_response;
 from nahr.serve import serve_on;
 
-def home(state: &int, req: &request, params: &path_params): response {
+def home(_state: &int, _req: &request, _params: &path_params): response {
     let body: string = "Hello from Nahr";
     return text_response(200, &body);
 }

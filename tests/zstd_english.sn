@@ -1,0 +1,90 @@
+// zstd and gzip responses, chosen by Accept-Encoding.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.text import texts_equal, from_bytes;
+from compression.zstd import zstd_decompress;
+from compression.gzip import gzip_decompress;
+from nahr.routing import router, new_router, get, layer;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params;
+from nahr.response import response, set_header;
+from nahr.body import text_response;
+from nahr.middleware import compression, compression_with, compression_coding;
+from nahr.testing import dispatch_test, test_request, test_request_header, response_header_or_empty;
+
+def long_text(): string { return "The river runs to the sea, and the river runs to the sea, and the river runs to the sea."; }
+
+def page(_state: &int, _req: &request, _params: &path_params): response {
+    let answer: mutable response = text_response(200, &long_text());
+    let _set: bool = set_header(&mutable answer, &"etag", &"\"v1\"");
+    return answer;
+}
+
+def ask(routes: &router<int>, accepted: string): response {
+    let req: mutable request = test_request(&"GET", &"/");
+    if (length(accepted) > 0) { let _set: bool = test_request_header(&mutable req, &"accept-encoding", &accepted); };
+    return dispatch_test(routes, &req);
+}
+
+def app(codings: vector compression_coding): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    match get(&mutable routes, &"/", from_fn(page)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    layer(&mutable routes, compression_with(16, codings));
+    return routes;
+}
+
+def both(): vector compression_coding { return [compression_coding.zstd(), compression_coding.gzip()]; }
+
+def coding_for(routes: &router<int>, accepted: string): string {
+    return response_header_or_empty(&ask(routes, accepted), &"content-encoding");
+}
+
+@@test
+def zstd_is_sent_to_a_client_that_accepts_it(): unit {
+    let routes: router<int> = app(both());
+    let answer: response = ask(&routes, "gzip, deflate, br, zstd");
+    assert(texts_equal(&response_header_or_empty(&answer, &"content-encoding"), &"zstd"));
+    assert(texts_equal(&response_header_or_empty(&answer, &"vary"), &"accept-encoding"));
+    assert(texts_equal(&response_header_or_empty(&answer, &"etag"), &"W/\"v1\""));
+    match zstd_decompress(&answer.الجسم) with
+    | result.ok(plain) -> { assert(texts_equal(&from_bytes(&plain), &long_text())); }
+    | result.err(_) -> { panic("zstd_decompress"); };
+}
+
+@@test
+def the_weights_choose_the_coding(): unit {
+    let routes: router<int> = app(both());
+    assert(texts_equal(&coding_for(&routes, "gzip"), &"gzip"));
+    assert(texts_equal(&coding_for(&routes, "gzip, zstd;q=0.5"), &"gzip"));
+    assert(texts_equal(&coding_for(&routes, "gzip;q=0.5, zstd;q=0.501"), &"zstd"));
+    assert(texts_equal(&coding_for(&routes, "ZSTD;Q=0, *"), &"gzip"));
+    assert(texts_equal(&coding_for(&routes, "*"), &"zstd"));
+    // The first of the list where the client has no preference.
+    let turned: router<int> = app([compression_coding.gzip(), compression_coding.zstd()]);
+    assert(texts_equal(&coding_for(&turned, "zstd, gzip"), &"gzip"));
+}
+
+@@test
+def a_client_that_accepts_no_coding_gets_the_plain_body(): unit {
+    let routes: router<int> = app(both());
+    let refused: vector string = ["", "br", "zstd;q=0, gzip;q=0", "*;q=0", "identity, zstd;q=0.5, gzip;q=0.1"];
+    for accepted in &refused {
+        let answer: response = ask(&routes, clone(accepted));
+        assert(length(response_header_or_empty(&answer, &"content-encoding")) == 0);
+        assert(texts_equal(&response_header_or_empty(&answer, &"vary"), &"accept-encoding"));
+        assert(texts_equal(&from_bytes(&answer.الجسم), &long_text()));
+    }
+}
+
+@@test
+def the_default_compression_stays_gzip(): unit {
+    let routes: mutable router<int> = new_router(0);
+    match get(&mutable routes, &"/", from_fn(page)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    layer(&mutable routes, compression(16));
+    let answer: response = ask(&routes, "zstd, gzip;q=0.1");
+    assert(texts_equal(&response_header_or_empty(&answer, &"content-encoding"), &"gzip"));
+    match gzip_decompress(&answer.الجسم) with
+    | result.ok(plain) -> { assert(texts_equal(&from_bytes(&plain), &long_text())); }
+    | result.err(_) -> { panic("gzip_decompress"); };
+    assert(length(coding_for(&routes, "zstd")) == 0);
+}

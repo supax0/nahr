@@ -1,0 +1,91 @@
+// Cross-site request forgery: what the middleware accepts and refuses.
+from std.debug.assert import assert;
+from std.process import panic;
+from nahr.routing import router, new_router, get, post, layer, middleware;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params;
+from nahr.response import response;
+from nahr.body import text_response;
+from nahr.middleware import csrf_protection, origin_error;
+from nahr.testing import dispatch_test, test_request, test_request_header, response_status;
+
+def saved(_state: &int, _req: &request, _params: &path_params): response { return text_response(200, &"saved"); }
+
+def app(): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    let trusted: vector string = ["https://admin.example.com"];
+    let made: result middleware<int>, origin_error = csrf_protection(&trusted);
+    match made with
+    | result.ok(protection) -> { layer(&mutable routes, protection); }
+    | result.err(_) -> { panic("csrf_protection"); };
+    match get(&mutable routes, &"/account", from_fn(saved)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    match post(&mutable routes, &"/account", from_fn(saved)) with | result.ok(_) -> { } | result.err(_) -> { panic("post"); };
+    return routes;
+}
+
+// The status of a request with these headers ("" leaves one out).
+def status(method: string, origin: string, site: string): uint {
+    let req: mutable request = test_request(&method, &"/account");
+    let _host: bool = test_request_header(&mutable req, &"host", &"example.com:8000");
+    if (length(origin) > 0) { let _set: bool = test_request_header(&mutable req, &"origin", &origin); };
+    if (length(site) > 0) { let _set: bool = test_request_header(&mutable req, &"sec-fetch-site", &site); };
+    return response_status(&dispatch_test(&app(), &req));
+}
+
+@@test
+def a_request_of_the_same_site_passes(): unit {
+    assert(status("POST", "", "same-origin") == 200);
+    assert(status("POST", "http://example.com:8000", "same-origin") == 200);
+    // The user typed the address or opened a bookmark.
+    assert(status("POST", "", "none") == 200);
+    // A browser without Sec-Fetch-Site, then a client that is no browser.
+    assert(status("POST", "https://example.com:8000", "") == 200);
+    assert(status("POST", "", "") == 200);
+    // A trusted origin.
+    assert(status("POST", "https://admin.example.com", "cross-site") == 200);
+    assert(status("POST", "https://admin.example.com", "") == 200);
+    // Reading is never refused.
+    assert(status("GET", "https://evil.example", "cross-site") == 200);
+    assert(status("HEAD", "https://evil.example", "cross-site") == 200);
+}
+
+@@test
+def a_request_of_another_site_is_refused(): unit {
+    assert(status("POST", "https://evil.example", "cross-site") == 403);
+    assert(status("POST", "", "cross-site") == 403);
+    assert(status("POST", "https://shop.example.com", "same-site") == 403);
+    // An unknown value, and one in another case, are not same-origin.
+    assert(status("POST", "", "Same-Origin") == 403);
+    // Without Sec-Fetch-Site the Origin decides: another host, another port,
+    // an opaque origin, and the trusted host over another scheme.
+    assert(status("POST", "https://evil.example", "") == 403);
+    assert(status("POST", "http://example.com", "") == 403);
+    assert(status("POST", "null", "") == 403);
+    assert(status("POST", "http://admin.example.com", "") == 403);
+    assert(status("DELETE", "https://evil.example", "") == 403);
+}
+
+def refused(origin: string): string {
+    let trusted: vector string = [origin];
+    let made: result middleware<int>, origin_error = csrf_protection(&trusted);
+    match made with
+    | result.ok(_) -> { return "accepted"; }
+    | result.err(origin_error.invalid_form(_)) -> { return "form"; }
+    | result.err(origin_error.unsupported_scheme(_)) -> { return "scheme"; }
+    | result.err(origin_error.extra_components(_)) -> { return "components"; }
+    | result.err(origin_error.non_ascii_host(_)) -> { return "ascii"; };
+}
+
+@@test
+def a_trusted_origin_no_browser_sends_is_an_error(): unit {
+    assert(refused("https://example.com") == "accepted");
+    assert(refused("http://[::1]:8080") == "accepted");
+    assert(refused("example.com") == "form");
+    assert(refused("https://") == "form");
+    assert(refused("https://example .com") == "form");
+    assert(refused("file://example.com") == "scheme");
+    assert(refused("https://example.com/") == "components");
+    assert(refused("https://example.com?a=1") == "components");
+    assert(refused("https://example.com#top") == "components");
+    assert(refused("https://مثال.com") == "ascii");
+}

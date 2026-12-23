@@ -10,8 +10,7 @@
 // Every error is JSON, and every request gets an X-Request-Id.
 // GET /openapi.json, /docs   -> OpenAPI 3.2.0 document and docs page
 //
-// From the folder that holds nahr and sultanc:
-//     (cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/api.sn" --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/nahr_api")
+//     supax run --example en_api
 from std.text import texts_equal, join, repeat_text;
 from nahr.routing import router, new_router, get, layer, middleware;
 from nahr.handler import request, handler, from_fn, with_extractors;
@@ -30,12 +29,12 @@ from nahr.openapi import
     path_parameter, query_parameter, string_schema;
 from nahr.serve import serve_on;
 
-def home(state: &int, req: &request, params: &path_params): response {
+def home(_state: &int, _req: &request, _params: &path_params): response {
     let body: string = "Nahr";
     return text_response(200, &body);
 }
 
-def greet(state: &int, name: string, lang: option string): response {
+def greet(_state: &int, name: string, lang: option string): response {
     let ar: string = "ar";
     let greeting: mutable string = "Hello";
     match lang with
@@ -62,19 +61,19 @@ def encode_info(value: &info, out: &mutable json_writer): unit {
     json_end_object(out);
 }
 
-def show_info(state: &int, req: &request, params: &path_params): response {
+def show_info(_state: &int, _req: &request, _params: &path_params): response {
     let value: info = { name: "Nahr", version: "0.1.0", routes: 7 };
     return json_response_with(200, &value, encode_info);
 }
 
-def token_ok(state: &int, token: &string): bool {
+def token_ok(_state: &int, token: &string): bool {
     let secret: string = "secret";
     return texts_equal(token, &secret);
 }
 
 // Every call of admin first goes through protected(token_ok, …).
 @protected(token_ok)
-def admin(state: &int, req: &request, params: &path_params): response {
+def admin(_state: &int, _req: &request, _params: &path_params): response {
     let body: string = "admin panel";
     return text_response(200, &body);
 }
@@ -82,7 +81,7 @@ def admin(state: &int, req: &request, params: &path_params): response {
 // Decorators stack: the token is checked first, then the reply is gzipped.
 @gzipped
 @protected(token_ok)
-def report(state: &int, req: &request, params: &path_params): response {
+def report(_state: &int, _req: &request, _params: &path_params): response {
     let line: string = "a line of the report\n";
     let body: string = repeat_text(&line, 200);
     return text_response(200, &body);

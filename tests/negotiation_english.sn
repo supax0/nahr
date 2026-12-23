@@ -1,0 +1,157 @@
+// What a request may ask for and what the application may send: the JSON media
+// type, Accept-Encoding, CORS with credentials, JSON numbers, and the names in
+// an OpenAPI document.
+from std.debug.assert import assert;
+from std.text import texts_equal, contains;
+from json.value import json_document, json_value;
+from nahr.routing import router, new_router, get, post, layer, accepts_encoding, static_config, default_static_config, serve_dir_with;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params;
+from nahr.response import response;
+from nahr.body import text_response;
+from nahr.json import read_json_with, json_document_text, json_writer, new_json_writer, write_json_value, json_writer_ok;
+from nahr.middleware import cors_config, default_cors, cors, compression;
+from nahr.serve import serve_capabilities, current_serve_capabilities;
+from nahr.openapi import
+    api_document, new_document, api_operation, get_operation, path_parameter, parameter, string_schema,
+    schema_ref, content_response, add_response, register_operation, openapi_json;
+from nahr.testing import
+    dispatch_test, test_get, test_request, test_request_header, test_request_text, response_status, response_header_or_empty;
+
+def decode(text: &string): result string, string { return result.ok(clone(text)); }
+
+def store(_state: &int, req: &request, _params: &path_params): response {
+    match read_json_with(req, decode) with
+    | result.err(rejection) -> { return rejection; }
+    | result.ok(_) -> { return text_response(200, &"stored"); };
+}
+
+def page(_state: &int, _req: &request, _params: &path_params): response {
+    return text_response(200, &"a page of text");
+}
+
+def app(): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    match post(&mutable routes, &"/items", from_fn(store)) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    match get(&mutable routes, &"/", from_fn(page)) with | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    layer(&mutable routes, compression(1));
+    return routes;
+}
+
+def posted_as(content_type: string): uint {
+    let req: mutable request = test_request(&"POST", &"/items");
+    assert(test_request_header(&mutable req, &"content-type", &content_type));
+    test_request_text(&mutable req, &"{}");
+    return response_status(&dispatch_test(&app(), &req));
+}
+
+// A form of another site may send text/plain without a CORS preflight, so the
+// words "application/json" in a parameter do not make a body JSON.
+@@test
+def only_a_json_media_type_is_json(): unit {
+    assert(posted_as("application/json") == 200);
+    assert(posted_as("Application/JSON; charset=utf-8") == 200);
+    assert(posted_as("application/problem+json") == 200);
+    assert(posted_as("text/plain; x=application/json") == 415);
+    assert(posted_as("text/plain; x=\"a+json\"") == 415);
+    assert(posted_as("application/jsonp") == 415);
+}
+
+// The content coding of a page asked for with this Accept-Encoding.
+def coding_of(accept: string): string {
+    let req: mutable request = test_request(&"GET", &"/");
+    assert(test_request_header(&mutable req, &"accept-encoding", &accept));
+    assert(accepts_encoding(&req, &"gzip") == texts_equal(&response_header_or_empty(&dispatch_test(&app(), &req), &"content-encoding"), &"gzip"));
+    return response_header_or_empty(&dispatch_test(&app(), &req), &"content-encoding");
+}
+
+@@test
+def accept_encoding_is_read_by_rfc_9110(): unit {
+    for accept in ["gzip", "br, GZIP;q=0.5", "x-gzip", "*", "*;q=0, gzip", "gzip;Q=0.001"] {
+        assert(texts_equal(&coding_of(accept), &"gzip"));
+    }
+    for accept in ["br", "gzip;q=0", "gzip;Q=0.000", "gzip; q=0, *", "*;q=0", "x-gzip;q=0"] {
+        assert(texts_equal(&coding_of(accept), &""));
+    }
+}
+
+def refused(config: cors_config): bool {
+    match cors<int>(&config) with
+    | result.ok(_) -> { return false; }
+    | result.err(_) -> { return true; };
+}
+
+def with_credentials(credentials: bool): cors_config {
+    let config: mutable cors_config = default_cors();
+    config.الأصول := ["https://a.example"];
+    config.السماح_بالاعتمادات := credentials;
+    return config;
+}
+
+// With credentials a browser reads "*" as a name in these lists, so the
+// configuration would allow nothing.
+@@test
+def cors_refuses_wildcards_with_credentials(): unit {
+    assert(!refused(with_credentials(true)));
+    let methods: mutable cors_config = with_credentials(true);
+    methods.الطرق := "*";
+    assert(refused(methods));
+    let headers: mutable cors_config = with_credentials(true);
+    headers.الرؤوس := "content-type, *";
+    assert(refused(headers));
+    let exposed: mutable cors_config = with_credentials(true);
+    exposed.الرؤوس_المكشوفة := "*";
+    assert(refused(exposed));
+    let public_api: mutable cors_config = with_credentials(false);
+    public_api.الرؤوس := "*";
+    assert(!refused(public_api));
+}
+
+// A number in a document is text: what is not a JSON number is not written.
+@@test
+def json_numbers_are_checked(): unit {
+    for (text, valid) in [("12.5e3", true), ("NaN", false), ("1,\"admin\":true", false)] {
+        let document: json_document = { الجذر: json_value.number(text), المصفوفات: [], الكائنات: [] };
+        let writer: mutable json_writer = new_json_writer();
+        write_json_value(&mutable writer, &document, &document.الجذر);
+        assert(json_writer_ok(&writer) == valid);
+        match json_document_text(&document) with
+        | option.some(_) -> { assert(valid); }
+        | option.none -> { assert(!valid); };
+    }
+}
+
+@@test
+def openapi_escapes_schema_names(): unit {
+    let document: mutable api_document = new_document(&"files", &"1");
+    let operation: mutable api_operation = get_operation(&"/files/{path}");
+    parameter(&mutable operation, path_parameter(&"path", string_schema()));
+    add_response(&mutable operation, content_response(&"200", &"the file", &"application/json", schema_ref(&"a/b~c")));
+    match register_operation(&mutable document, operation) with
+    | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    match openapi_json(&document) with
+    | result.err(_) -> { assert(false); }
+    | result.ok(text) -> {
+        assert(contains(&text, &"#/components/schemas/a~1b~0c"));
+    };
+}
+
+// A site mounted at "/" takes the path as it is: "//docs" is another path, not
+// a folder to redirect to (the Location would name the host "docs").
+@@test
+def a_double_slash_is_not_redirected(): unit {
+    let site: mutable router<int> = new_router(0);
+    let config: static_config = default_static_config();
+    match serve_dir_with(&mutable site, &"/", &"tests", &config) with
+    | result.ok(_) -> { } | result.err(_) -> { assert(false); };
+    assert(response_status(&test_get(&site, &"/assets")) == 301);
+    let reply: response = test_get(&site, &"//assets");
+    assert(response_status(&reply) == 404);
+    assert(texts_equal(&response_header_or_empty(&reply, &"location"), &""));
+}
+
+@@test
+def the_servers_report_what_they_do(): unit {
+    let now: serve_capabilities = current_serve_capabilities();
+    assert(now.بث_أحداث_حي && now.ترقية_مقبس_ويب_حية && now.إلغاء_رشيق && !now.مهلة_قاطعة);
+}

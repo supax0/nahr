@@ -1,0 +1,218 @@
+// Metrics and traces of requests.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.sync import arc, arc_new, arc_get, arc_clone, mutex, mutex_new, with_lock;
+from std.text import contains, starts_with, texts_equal;
+from nahr.routing import router, new_router, get, layer, nest, middleware_from_fn, next, next_run, matched_path;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params, header;
+from nahr.response import response, set_header;
+from nahr.body import text_response;
+from nahr.middleware import
+    request_metrics, new_request_metrics, new_request_metrics_with, measure_requests, metrics_text, metrics_route,
+    trace_requests_with, trace_config, default_trace_config, span_exporter;
+from nahr.testing import
+    dispatch_test, test_request, test_request_header, test_request_remote, response_status, response_header_or_empty, response_text;
+
+def plain(_state: &int, _req: &request, _params: &path_params): response { return text_response(200, &"ok"); }
+def broken(_state: &int, _req: &request, _params: &path_params): response { return text_response(500, &"no"); }
+
+// Answers with the trace headers the handler sees.
+def context_seen(_state: &int, req: &request, _params: &path_params): response {
+    let answer: mutable response = text_response(200, &"ok");
+    match header(req, &"traceparent") with
+    | option.some(value) -> { let _set: bool = set_header(&mutable answer, &"x-parent", &value); }
+    | option.none -> { };
+    match header(req, &"tracestate") with
+    | option.some(value) -> { let _set: bool = set_header(&mutable answer, &"x-state", &value); }
+    | option.none -> { };
+    return answer;
+}
+
+def add_routes(routes: &mutable router<int>): unit {
+    match get(routes, &"/users/{id}", from_fn(plain)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    match get(routes, &"/broken", from_fn(broken)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    match get(routes, &"/context", from_fn(context_seen)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+}
+
+def ready_metrics(): request_metrics {
+    match new_request_metrics() with | result.ok(metrics) -> { return metrics; } | result.err(_) -> { panic("metrics"); };
+}
+
+def ask(routes: &router<int>, method: string, target: string): response {
+    return dispatch_test(routes, &test_request(&method, &target));
+}
+
+def name_route(_state: &int, req: &request, following: &next<int>): response {
+    let answer: mutable response = next_run(following, req);
+    match matched_path(following, req) with
+    | option.some(pattern) -> { let _set: bool = set_header(&mutable answer, &"x-route", &pattern); }
+    | option.none -> { };
+    return answer;
+}
+
+def route_of(routes: &router<int>, method: string, target: string): string {
+    return response_header_or_empty(&ask(routes, method, target), &"x-route");
+}
+
+@@test
+def middleware_knows_the_matched_path(): unit {
+    let inner: mutable router<int> = new_router(0);
+    add_routes(&mutable inner);
+    let routes: mutable router<int> = new_router(0);
+    match nest(&mutable routes, &"/api", &inner) with | result.ok(_) -> { } | result.err(_) -> { panic("nest"); };
+    layer(&mutable routes, middleware_from_fn(name_route));
+    assert(texts_equal(&route_of(&routes, "GET", "/api/users/7?x=1"), &"/api/users/{id}"));
+    assert(texts_equal(&route_of(&routes, "HEAD", "/api/users/7"), &"/api/users/{id}"));
+    assert(length(route_of(&routes, "POST", "/api/users/7")) == 0);
+    assert(length(route_of(&routes, "GET", "/users/7")) == 0);
+}
+
+@@test
+def requests_are_measured(): unit {
+    let metrics: request_metrics = ready_metrics();
+    let routes: mutable router<int> = new_router(0);
+    add_routes(&mutable routes);
+    match metrics_route(&mutable routes, &"/metrics", &metrics) with | result.ok(_) -> { } | result.err(_) -> { panic("metrics_route"); };
+    layer(&mutable routes, measure_requests(&metrics));
+    let _one: response = ask(&routes, "GET", "/users/1");
+    let _two: response = ask(&routes, "GET", "/users/2");
+    let _failed: response = ask(&routes, "GET", "/broken");
+    let _missing: response = ask(&routes, "GET", "/nothing/here");
+    let _odd: response = ask(&routes, "BREW", "/users/1");
+    let shown: response = ask(&routes, "GET", "/metrics");
+    assert(response_status(&shown) == 200);
+    assert(texts_equal(&response_header_or_empty(&shown, &"content-type"), &"text/plain; version=0.0.4; charset=utf-8"));
+    let text: string = response_text(&shown);
+    assert(contains(&text, &"# TYPE http_server_request_duration_seconds histogram"));
+    // Two paths, one route.
+    assert(contains(&text, &"http_server_request_duration_seconds_count{http_request_method=\"GET\",url_scheme=\"http\",http_route=\"/users/{id}\",http_response_status_code=\"200\"} 2"));
+    assert(contains(&text, &"http_route=\"/broken\",http_response_status_code=\"500\",error_type=\"500\"} 1"));
+    // What a client makes up does not become a label.
+    assert(contains(&text, &"http_route=\"\",http_response_status_code=\"404\"} 1"));
+    assert(!contains(&text, &"nothing"));
+    assert(contains(&text, &"http_request_method=\"_OTHER\""));
+    assert(!contains(&text, &"BREW"));
+    // The request for the metrics is the one active now.
+    assert(contains(&text, &"http_server_active_requests{http_request_method=\"GET\",url_scheme=\"http\"} 1"));
+    assert(contains(&metrics_text(&metrics), &"http_server_active_requests{http_request_method=\"GET\",url_scheme=\"http\"} 0"));
+}
+
+@@test
+def wrong_histogram_bounds_are_refused(): unit {
+    let empty: vector f64 = [];
+    match new_request_metrics_with(&empty) with | result.ok(_) -> { panic("no bounds"); } | result.err(_) -> { };
+    let falling: vector f64 = [1.0, 0.5];
+    match new_request_metrics_with(&falling) with | result.ok(_) -> { panic("falling bounds"); } | result.err(_) -> { };
+}
+
+def keep_line(lines: &mutable vector string, line: &string): unit { append(*lines, clone(line)); }
+
+def add_line(lines: &arc<mutex<vector string> >, line: &string): unit {
+    with_lock(arc_get(lines), fn(opened: &mutable vector string): unit -> keep_line(opened, line));
+}
+
+def exporter_to(lines: &arc<mutex<vector string> >): span_exporter {
+    let shared: arc<mutex<vector string> > = arc_clone(lines);
+    return fn(line: &string): unit -> add_line(&shared, line);
+}
+
+def lines_of(lines: &arc<mutex<vector string> >): vector string {
+    return with_lock(arc_get(lines), fn(opened: &mutable vector string): vector string -> clone(&*opened));
+}
+
+def no_lines(): arc<mutex<vector string> > {
+    let empty: vector string = [];
+    return arc_new(mutex_new(empty));
+}
+
+def traced(lines: &arc<mutex<vector string> >, config: trace_config): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    add_routes(&mutable routes);
+    layer(&mutable routes, trace_requests_with(exporter_to(lines), config));
+    return routes;
+}
+
+def ask_context(routes: &router<int>, parent: string): response {
+    let req: mutable request = test_request(&"GET", &"/context");
+    let _parent: bool = test_request_header(&mutable req, &"traceparent", &parent);
+    let _state: bool = test_request_header(&mutable req, &"tracestate", &"vendor=1");
+    return dispatch_test(routes, &req);
+}
+
+@@test
+def a_request_continues_its_trace(): unit {
+    let lines: arc<mutex<vector string> > = no_lines();
+    let routes: router<int> = traced(&lines, default_trace_config());
+    let answer: response = ask_context(&routes, "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+    let seen: string = response_header_or_empty(&answer, &"x-parent");
+    assert(starts_with(&seen, &"00-0af7651916cd43dd8448eb211c80319c-"));
+    assert(!contains(&seen, &"b7ad6b7169203331"));
+    assert(texts_equal(&response_header_or_empty(&answer, &"x-state"), &"vendor=1"));
+    let spans: vector string = lines_of(&lines);
+    assert(length(spans) == 1);
+    assert(contains(&spans[0], &"\"trace_id\":\"0af7651916cd43dd8448eb211c80319c\""));
+    assert(contains(&spans[0], &"\"parent_id\":\"b7ad6b7169203331\""));
+    assert(contains(&spans[0], &"\"name\":\"GET /context\""));
+}
+
+@@test
+def an_unsampled_trace_is_passed_on_and_not_exported(): unit {
+    let lines: arc<mutex<vector string> > = no_lines();
+    let routes: router<int> = traced(&lines, default_trace_config());
+    let answer: response = ask_context(&routes, "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00");
+    let seen: string = response_header_or_empty(&answer, &"x-parent");
+    assert(starts_with(&seen, &"00-0af7651916cd43dd8448eb211c80319c-"));
+    assert(contains(&seen, &"-00"));
+    assert(length(lines_of(&lines)) == 0);
+}
+
+@@test
+def a_wrong_context_starts_a_new_trace(): unit {
+    let lines: arc<mutex<vector string> > = no_lines();
+    let routes: router<int> = traced(&lines, default_trace_config());
+    let answer: response = ask_context(&routes, "00-00000000000000000000000000000000-b7ad6b7169203331-01");
+    let seen: string = response_header_or_empty(&answer, &"x-parent");
+    assert(length(seen) == 55);
+    assert(!contains(&seen, &"-00000000000000000000000000000000-"));
+    // The state of a context that is not used goes with it.
+    assert(length(response_header_or_empty(&answer, &"x-state")) == 0);
+    let spans: vector string = lines_of(&lines);
+    assert(length(spans) == 1);
+    assert(!contains(&spans[0], &"parent_id"));
+}
+
+@@test
+def a_public_server_starts_its_own_trace(): unit {
+    let lines: arc<mutex<vector string> > = no_lines();
+    let config: mutable trace_config = default_trace_config();
+    config.واصل_سياق_الطلب := false;
+    let routes: router<int> = traced(&lines, config);
+    let answer: response = ask_context(&routes, "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00");
+    assert(!contains(&response_header_or_empty(&answer, &"x-parent"), &"0af7651916cd43dd8448eb211c80319c"));
+    assert(length(response_header_or_empty(&answer, &"x-state")) == 0);
+    assert(length(lines_of(&lines)) == 1);
+}
+
+@@test
+def a_span_describes_its_request(): unit {
+    let lines: arc<mutex<vector string> > = no_lines();
+    let routes: router<int> = traced(&lines, default_trace_config());
+    let first: mutable request = test_request(&"GET", &"/users/7?token=secret");
+    test_request_remote(&mutable first, &"[2001:db8::7]:5000");
+    let _found: response = dispatch_test(&routes, &first);
+    let _failed: response = ask(&routes, "GET", "/broken");
+    let _missing: response = ask(&routes, "BREW", "/nothing");
+    let spans: vector string = lines_of(&lines);
+    assert(length(spans) == 3);
+    assert(contains(&spans[0], &"\"name\":\"GET /users/{id}\""));
+    assert(contains(&spans[0], &"\"url.path\":\"/users/7\"") && contains(&spans[0], &"\"http.route\":\"/users/{id}\""));
+    assert(contains(&spans[0], &"\"http.response.status_code\":200") && contains(&spans[0], &"\"status\":\"unset\""));
+    assert(!contains(&spans[0], &"secret"));
+    assert(contains(&spans[0], &"\"client.address\":\"2001:db8::7\"") && contains(&spans[0], &"\"client.port\":5000"));
+    assert(contains(&spans[1], &"\"status\":\"error\"") && contains(&spans[1], &"\"error.type\":\"500\""));
+    // The client's error is not the server's, and the path is no name.
+    assert(contains(&spans[2], &"\"name\":\"HTTP\"") && contains(&spans[2], &"\"status\":\"unset\""));
+    assert(contains(&spans[2], &"\"http.request.method\":\"_OTHER\""));
+    assert(contains(&spans[2], &"\"http.request.method_original\":\"BREW\""));
+}

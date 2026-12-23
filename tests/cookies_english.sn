@@ -1,0 +1,421 @@
+// Signed and encrypted cookies, and the sessions built on them: what is
+// accepted and what is refused.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.text import texts_equal, from_bytes, contains;
+from nahr.routing import router, new_router, get;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params;
+from nahr.response import response;
+from nahr.body import text_response;
+from nahr.cookies import
+    key_ring, key_ring_error, new_key_ring, new_random_secret, cookie_error, cookie_config, default_cookie_config,
+    sign_value, verify_signed_value, encrypt_value, decrypt_value,
+    set_signed_cookie, signed_cookie, set_encrypted_cookie, encrypted_cookie;
+from nahr.session import
+    session_manager, new_session_manager, new_cookie_session_manager, default_session_manager_config, session_store,
+    session_store_error, memory_session_store, session, session_error, open_session, session_get, session_set,
+    session_remove, renew_session, end_session, save_session;
+from nahr.testing import dispatch_test, test_request, test_request_header, response_status, response_header, response_text;
+
+def ring(secrets: vector string): key_ring {
+    match new_key_ring(&secrets) with
+    | result.ok(keys) -> { return keys; }
+    | result.err(_) -> { panic("new_key_ring"); };
+}
+
+def first(): string { return "first secret, 32 bytes or more, for tests"; }
+
+def second(): string { return "second secret, 32 bytes or more, for tests"; }
+
+def is(value: option string, expected: string): bool {
+    match value with
+    | option.some(text) -> { return texts_equal(&text, &expected); }
+    | option.none -> { return false; };
+}
+
+def is_none(value: option string): bool {
+    match value with
+    | option.some(_) -> { return false; }
+    | option.none -> { return true; };
+}
+
+// The value with its byte at `index` replaced by another base64 character.
+def changed(value: &string, index: uint): string {
+    let bytes: mutable vector u8 = [];
+    let i: mutable uint = 0;
+    while (i < (length(*value) as uint)) { append(bytes, (*value)[i]); i := i + 1; }
+    if (bytes[index] == 0x41) { bytes[index] := 0x42; } else { bytes[index] := 0x41; };
+    return from_bytes(&bytes);
+}
+
+// The name=value part of a set-cookie line.
+def cookie_pair(line: &string): string {
+    let bytes: mutable vector u8 = [];
+    let i: mutable uint = 0;
+    while (i < (length(*line) as uint) && (*line)[i] != 0x3B) { append(bytes, (*line)[i]); i := i + 1; }
+    return from_bytes(&bytes);
+}
+
+def with_cookie(path: string, cookie: &string): request {
+    let req: mutable request = test_request(&"GET", &path);
+    if (length(*cookie) > 0) { let _set: bool = test_request_header(&mutable req, &"cookie", cookie); };
+    return req;
+}
+
+@@test
+def a_key_ring_refuses_missing_and_short_secrets(): unit {
+    let none: vector string = [];
+    match new_key_ring(&none) with
+    | result.err(key_ring_error.no_secrets) -> { }
+    | _ -> { panic("a ring without secrets"); };
+    let short: vector string = [first(), "31 bytes are one too few for it"];
+    match new_key_ring(&short) with
+    | result.err(key_ring_error.short_secret(position)) -> { assert(position == 1); }
+    | _ -> { panic("a ring with a short secret"); };
+    match new_random_secret() with
+    | option.some(secret) -> {
+        let _ring: key_ring = ring([secret]);
+    }
+    | option.none -> { panic("new_random_secret"); };
+}
+
+@@test
+def a_signed_value_is_read_only_as_it_was_made(): unit {
+    let keys: key_ring = ring([first()]);
+    let signed: string = sign_value(&keys, &"user", &"mariam; admin=0", 1000);
+    assert(is(verify_signed_value(&keys, &"user", &signed, 0, 5000), "mariam; admin=0"));
+    // Another cookie's name.
+    assert(is_none(verify_signed_value(&keys, &"role", &signed, 0, 5000)));
+    // Every changed byte, in the value, the time and the signature.
+    let i: mutable uint = 0;
+    while (i < (length(signed) as uint)) {
+        // The last character of a signature of 32 bytes has two bits that
+        // are not data, and the decoder refuses them.
+        let other: string = changed(&signed, i);
+        assert(is_none(verify_signed_value(&keys, &"user", &other, 0, 5000)));
+        i := i + 1;
+    }
+    assert(is_none(verify_signed_value(&keys, &"user", &"", 0, 5000)));
+    assert(is_none(verify_signed_value(&keys, &"user", &"bWFyaWFt.1000", 0, 5000)));
+    assert(is_none(verify_signed_value(&keys, &"user", &"bWFyaWFt.1000.", 0, 5000)));
+    // Its age.
+    assert(is(verify_signed_value(&keys, &"user", &signed, 60, 1060), "mariam; admin=0"));
+    assert(is_none(verify_signed_value(&keys, &"user", &signed, 60, 1061)));
+}
+
+@@test
+def an_encrypted_value_is_read_only_as_it_was_made(): unit {
+    let keys: key_ring = ring([first()]);
+    let sealed: string;
+    match encrypt_value(&keys, &"cart", &"three books", 1000) with
+    | option.some(value) -> { sealed := value; }
+    | option.none -> { panic("encrypt_value"); };
+    assert(is(decrypt_value(&keys, &"cart", &sealed, 0, 5000), "three books"));
+    assert(is_none(decrypt_value(&keys, &"wish", &sealed, 0, 5000)));
+    let i: mutable uint = 0;
+    while (i < (length(sealed) as uint)) {
+        let other: string = changed(&sealed, i);
+        assert(is_none(decrypt_value(&keys, &"cart", &other, 0, 5000)));
+        i := i + 1;
+    }
+    assert(is_none(decrypt_value(&keys, &"cart", &"", 0, 5000)));
+    assert(is_none(decrypt_value(&keys, &"cart", &"not base64!", 0, 5000)));
+    assert(is(decrypt_value(&keys, &"cart", &sealed, 60, 1060), "three books"));
+    assert(is_none(decrypt_value(&keys, &"cart", &sealed, 60, 1061)));
+    // A fresh nonce each time: the same value never looks the same.
+    match encrypt_value(&keys, &"cart", &"three books", 1000) with
+    | option.some(again) -> { assert(!texts_equal(&again, &sealed)); }
+    | option.none -> { panic("encrypt_value"); };
+}
+
+@@test
+def an_old_secret_reads_and_the_new_one_writes(): unit {
+    let old: key_ring = ring([first()]);
+    let rotated: key_ring = ring([second(), first()]);
+    let new: key_ring = ring([second()]);
+    let signed: string = sign_value(&old, &"user", &"mariam", 1000);
+    assert(is(verify_signed_value(&rotated, &"user", &signed, 0, 1000), "mariam"));
+    assert(is_none(verify_signed_value(&new, &"user", &signed, 0, 1000)));
+    let renewed: string = sign_value(&rotated, &"user", &"mariam", 1000);
+    assert(is(verify_signed_value(&new, &"user", &renewed, 0, 1000), "mariam"));
+    assert(is_none(verify_signed_value(&old, &"user", &renewed, 0, 1000)));
+    match encrypt_value(&old, &"user", &"mariam", 1000) with
+    | option.some(sealed) -> {
+        assert(is(decrypt_value(&rotated, &"user", &sealed, 0, 1000), "mariam"));
+        assert(is_none(decrypt_value(&new, &"user", &sealed, 0, 1000)));
+    }
+    | option.none -> { panic("encrypt_value"); };
+}
+
+@@test
+def cookies_go_through_a_response_and_a_request(): unit {
+    let keys: key_ring = ring([first()]);
+    let config: cookie_config = default_cookie_config();
+    let res: mutable response = text_response(200, &"");
+    match set_signed_cookie(&keys, &mutable res, &"user", &"mariam", &config) with | result.ok(_) -> { } | result.err(_) -> { panic("set_signed_cookie"); };
+    match response_header(&res, &"set-cookie") with
+    | option.none -> { panic("set-cookie"); }
+    | option.some(line) -> {
+        let pair: string = cookie_pair(&line);
+        assert(is(signed_cookie(&keys, &with_cookie("/", &pair), &"user", 60), "mariam"));
+        // A signed value is not an encrypted one.
+        assert(is_none(encrypted_cookie(&keys, &with_cookie("/", &pair), &"user", 60)));
+    };
+    let sealed: mutable response = text_response(200, &"");
+    match set_encrypted_cookie(&keys, &mutable sealed, &"user", &"mariam", &config) with | result.ok(_) -> { } | result.err(_) -> { panic("set_encrypted_cookie"); };
+    match response_header(&sealed, &"set-cookie") with
+    | option.none -> { panic("set-cookie"); }
+    | option.some(line) -> { assert(is(encrypted_cookie(&keys, &with_cookie("/", &cookie_pair(&line)), &"user", 60), "mariam")); };
+}
+
+@@test
+def a_cookie_that_browsers_may_drop_is_refused(): unit {
+    let keys: key_ring = ring([first()]);
+    let config: cookie_config = default_cookie_config();
+    let res: mutable response = text_response(200, &"");
+    let bytes: mutable vector u8 = [];
+    while (length(bytes) < 4096) { append(bytes, 0x78); }
+    let large: string = from_bytes(&bytes);
+    match set_encrypted_cookie(&keys, &mutable res, &"cart", &large, &config) with
+    | result.err(cookie_error.too_large(size)) -> { assert(size > 4096); }
+    | _ -> { panic("a large encrypted cookie"); };
+    match set_signed_cookie(&keys, &mutable res, &"cart", &large, &config) with
+    | result.err(cookie_error.too_large(size)) -> { assert(size > 4096); }
+    | _ -> { panic("a large signed cookie"); };
+    match set_signed_cookie(&keys, &mutable res, &"a b", &"x", &config) with
+    | result.err(cookie_error.invalid) -> { }
+    | _ -> { panic("an invalid name"); };
+    assert(is_none(response_header(&res, &"set-cookie")));
+}
+
+// ---- sessions ----
+
+struct shop { sessions: session_manager }
+
+def opened(state: &shop, req: &request): session {
+    match open_session(&(*state).sessions, req) with
+    | result.ok(open) -> { return open; }
+    | result.err(_) -> { panic("open_session"); };
+}
+
+def saved(state: &shop, open: &session, res: response): response {
+    let out: mutable response = res;
+    match save_session(&(*state).sessions, open, &mutable out) with
+    | result.ok(_) -> { return out; }
+    | result.err(session_error.ended) -> { return text_response(409, &"ended"); }
+    | result.err(_) -> { return text_response(503, &"store"); };
+}
+
+def login(state: &shop, req: &request, _params: &path_params): response {
+    let open: mutable session = opened(state, req);
+    renew_session(&mutable open);
+    session_set(&mutable open, &"user", &"mariam");
+    return saved(state, &open, text_response(200, &"in"));
+}
+
+def visit(state: &shop, req: &request, _params: &path_params): response {
+    let open: mutable session = opened(state, req);
+    let seen: string;
+    match session_get(&open, &"visits") with
+    | option.some(before) -> { if (texts_equal(&before, &"I")) { seen := "II"; } else { seen := "many"; }; }
+    | option.none -> { seen := "I"; };
+    session_set(&mutable open, &"visits", &seen);
+    return saved(state, &open, text_response(200, &seen));
+}
+
+def who(state: &shop, req: &request, _params: &path_params): response {
+    let open: session = opened(state, req);
+    match session_get(&open, &"user") with
+    | option.some(user) -> { return saved(state, &open, text_response(200, &user)); }
+    | option.none -> { return saved(state, &open, text_response(401, &"no session")); };
+}
+
+def forget(state: &shop, req: &request, _params: &path_params): response {
+    let open: mutable session = opened(state, req);
+    let _removed: bool = session_remove(&mutable open, &"visits");
+    return saved(state, &open, text_response(200, &"forgotten"));
+}
+
+def logout(state: &shop, req: &request, _params: &path_params): response {
+    let open: mutable session = opened(state, req);
+    end_session(&mutable open);
+    return saved(state, &open, text_response(200, &"out"));
+}
+
+def shop_app(sessions: session_manager): router<shop> {
+    let state: shop = { sessions: sessions };
+    let routes: mutable router<shop> = new_router(state);
+    match get(&mutable routes, &"/login", from_fn(login)) with | result.ok(_) -> { } | result.err(_) -> { panic("login"); };
+    match get(&mutable routes, &"/visit", from_fn(visit)) with | result.ok(_) -> { } | result.err(_) -> { panic("visit"); };
+    match get(&mutable routes, &"/who", from_fn(who)) with | result.ok(_) -> { } | result.err(_) -> { panic("who"); };
+    match get(&mutable routes, &"/forget", from_fn(forget)) with | result.ok(_) -> { } | result.err(_) -> { panic("forget"); };
+    match get(&mutable routes, &"/logout", from_fn(logout)) with | result.ok(_) -> { } | result.err(_) -> { panic("logout"); };
+    return routes;
+}
+
+def ask(app: &router<shop>, path: string, cookie: &string): response { return dispatch_test(app, &with_cookie(path, cookie)); }
+
+def new_cookie(res: &response): string {
+    match response_header(res, &"set-cookie") with
+    | option.some(line) -> { return cookie_pair(&line); }
+    | option.none -> { return ""; };
+}
+
+def in_memory(): router<shop> { return shop_app(new_session_manager(default_session_manager_config(), memory_session_store())); }
+
+def in_cookie(): router<shop> { return shop_app(new_cookie_session_manager(default_session_manager_config(), ring([first()]))); }
+
+// What both kinds of session do.
+def keeps_values(app: router<shop>): unit {
+    let none: string = "";
+    let fresh: response = ask(&app, "/who", &none);
+    assert(response_status(&fresh) == 401);
+    // No values, no session, no cookie.
+    assert(length(new_cookie(&fresh)) == 0);
+    let first_visit: response = ask(&app, "/visit", &none);
+    match response_header(&first_visit, &"set-cookie") with
+    | option.none -> { panic("set-cookie"); }
+    | option.some(line) -> {
+        assert(contains(&line, &"; HttpOnly"));
+        assert(contains(&line, &"; Secure"));
+        assert(contains(&line, &"; SameSite=Lax"));
+        assert(contains(&line, &"; Max-Age=1209600"));
+    };
+    assert(is(response_header(&first_visit, &"vary"), "cookie"));
+    let cookie: string = new_cookie(&first_visit);
+    let second_visit: response = ask(&app, "/visit", &cookie);
+    assert(texts_equal(&response_text(&second_visit), &"II"));
+    let latest: string = new_cookie(&second_visit);
+    // Reading changes nothing, so no cookie is sent.
+    let read: response = ask(&app, "/who", &latest);
+    assert(length(new_cookie(&read)) == 0);
+    // Without its last value the session is gone.
+    let empty: response = ask(&app, "/forget", &latest);
+    assert(texts_equal(&new_cookie(&empty), &"nahr_session="));
+    // A changed cookie starts over.
+    let broken: string = changed(&latest, 20);
+    let restarted: response = ask(&app, "/visit", &broken);
+    assert(texts_equal(&response_text(&restarted), &"I"));
+}
+
+@@test
+def a_session_keeps_its_values_in_memory(): unit { keeps_values(in_memory()); }
+
+@@test
+def a_session_keeps_its_values_in_a_cookie(): unit { keeps_values(in_cookie()); }
+
+@@test
+def login_gives_the_session_a_new_name(): unit {
+    let app: router<shop> = in_memory();
+    let none: string = "";
+    let before: string = new_cookie(&ask(&app, "/visit", &none));
+    let during: response = ask(&app, "/login", &before);
+    let after: string = new_cookie(&during);
+    assert(length(after) == length(before));
+    assert(!texts_equal(&after, &before));
+    // The values moved to the new name; the old one is worth nothing.
+    assert(response_status(&ask(&app, "/who", &after)) == 200);
+    assert(response_status(&ask(&app, "/who", &before)) == 401);
+    assert(texts_equal(&response_text(&ask(&app, "/visit", &before)), &"I"));
+    assert(texts_equal(&response_text(&ask(&app, "/visit", &after)), &"II"));
+}
+
+@@test
+def an_unknown_name_is_never_taken_over(): unit {
+    let app: router<shop> = in_memory();
+    // 43 characters, as a real name, chosen by an attacker.
+    let planted: string = "nahr_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let given: string = new_cookie(&ask(&app, "/visit", &planted));
+    assert(length(given) == length(planted));
+    assert(!texts_equal(&given, &planted));
+    assert(response_status(&ask(&app, "/login", &planted)) == 200);
+    assert(response_status(&ask(&app, "/who", &planted)) == 401);
+}
+
+@@test
+def a_session_ends_on_the_server(): unit {
+    let app: router<shop> = in_memory();
+    let none: string = "";
+    let cookie: string = new_cookie(&ask(&app, "/login", &none));
+    let out: response = ask(&app, "/logout", &cookie);
+    assert(texts_equal(&new_cookie(&out), &"nahr_session="));
+    // A copy of the cookie does not work any more.
+    assert(response_status(&ask(&app, "/who", &cookie)) == 401);
+}
+
+@@test
+def a_request_does_not_bring_back_an_ended_session(): unit {
+    let store: session_store = memory_session_store();
+    let key: string = "k";
+    let values: string = "{}";
+    // The session that a slow request opened was removed meanwhile.
+    match store.احفظ(&key, &values, 60, true) with
+    | result.ok(kept) -> { assert(!kept); }
+    | result.err(_) -> { panic("save"); };
+    match store.حمل(&key) with
+    | result.ok(option.none) -> { }
+    | _ -> { panic("load"); };
+    // It expires.
+    match store.احفظ(&key, &values, 0, false) with | result.ok(kept) -> { assert(kept); } | result.err(_) -> { panic("save"); };
+    match store.حمل(&key) with
+    | result.ok(option.none) -> { }
+    | _ -> { panic("an expired session"); };
+    match store.احفظ(&key, &values, 60, false) with | result.ok(kept) -> { assert(kept); } | result.err(_) -> { panic("save"); };
+    match store.حمل(&key) with
+    | result.ok(option.some(text)) -> { assert(texts_equal(&text, &values)); }
+    | _ -> { panic("a stored session"); };
+}
+
+def failed_load(_key: &string): result option string, session_store_error { return result.err(session_store_error.failed("down")); }
+
+def failed_save(_key: &string, _values: &string, _seconds: uint, _known: bool): result bool, session_store_error { return result.err(session_store_error.failed("down")); }
+
+def failed_delete(_key: &string): result bool, session_store_error { return result.err(session_store_error.failed("down")); }
+
+@@test
+def a_store_that_fails_is_not_an_empty_session(): unit {
+    let store: session_store = { حمل: failed_load, احفظ: failed_save, احذف: failed_delete };
+    let sessions: session_manager = new_session_manager(default_session_manager_config(), store);
+    let req: request = with_cookie("/", &"nahr_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    match open_session(&sessions, &req) with
+    | result.err(session_error.store(_)) -> { }
+    | _ -> { panic("open_session"); };
+    let without: request = with_cookie("/", &"");
+    match open_session(&sessions, &without) with
+    | result.err(_) -> { panic("open_session without a cookie"); }
+    | result.ok(open) -> {
+        let changed_one: mutable session = open;
+        session_set(&mutable changed_one, &"user", &"mariam");
+        let res: mutable response = text_response(200, &"");
+        match save_session(&sessions, &changed_one, &mutable res) with
+        | result.err(session_error.store(_)) -> { }
+        | _ -> { panic("save_session"); };
+        assert(is_none(response_header(&res, &"set-cookie")));
+    };
+}
+
+@@test
+def a_slow_request_does_not_undo_a_logout(): unit {
+    let sessions: session_manager = new_session_manager(default_session_manager_config(), memory_session_store());
+    let none: request = with_cookie("/", &"");
+    let made: mutable session;
+    match open_session(&sessions, &none) with | result.ok(open) -> { made := open; } | result.err(_) -> { panic("open_session"); };
+    session_set(&mutable made, &"user", &"mariam");
+    let first_res: mutable response = text_response(200, &"");
+    match save_session(&sessions, &made, &mutable first_res) with | result.ok(_) -> { } | result.err(_) -> { panic("save_session"); };
+    let req: request = with_cookie("/", &new_cookie(&first_res));
+    let slow: mutable session;
+    match open_session(&sessions, &req) with | result.ok(open) -> { slow := open; } | result.err(_) -> { panic("open_session"); };
+    let ending: mutable session;
+    match open_session(&sessions, &req) with | result.ok(open) -> { ending := open; } | result.err(_) -> { panic("open_session"); };
+    end_session(&mutable ending);
+    let out: mutable response = text_response(200, &"");
+    match save_session(&sessions, &ending, &mutable out) with | result.ok(_) -> { } | result.err(_) -> { panic("save_session"); };
+    session_set(&mutable slow, &"cart", &"1");
+    let late: mutable response = text_response(200, &"");
+    match save_session(&sessions, &slow, &mutable late) with
+    | result.err(session_error.ended) -> { }
+    | _ -> { panic("the ended session came back"); };
+    assert(is_none(response_header(&late, &"set-cookie")));
+}

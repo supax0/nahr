@@ -1,0 +1,186 @@
+# يكتب سوباكس هذا الملف تلقائيا؛ لا تعدّله يدويا. Written by Supax; do not edit by hand.
+version = 1
+
+[[package]]
+name = "nahr"
+version = "0.1.1"
+source = "root"
+dependencies = ["compression", "crypto", "data_encoding", "datetime", "fnv", "http", "json", "log", "mime", "signal", "tempfile", "tls", "uri", "uuid"]
+
+[[package]]
+name = "async"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/async.git"
+commit = "df3c24b06687bb51171fe2c69873e2f69527bb7a"
+checksum = "sha256:07994c7cd5af7fbc400b1ff2faa301c13769e25be130076832730368f9088c3b"
+
+[[package]]
+name = "bigint"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/bigint.git"
+commit = "f6a7393e97eb8a61e2c33cb55eeafdd5f0f65963"
+checksum = "sha256:3849b9646d13bd6ba1a03b47f22d05de98aa0c63569ac24c6b2f0c1246b998d0"
+
+[[package]]
+name = "cancellation"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/cancellation.git"
+commit = "367ce51d89c43c5e4143d242767a28e05d906be0"
+checksum = "sha256:1c7bc291c30e86571076dac0f63bd76c98e3f10318bb0cf1fa9b8f67ad8ecc88"
+
+[[package]]
+name = "checksum"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/checksum.git"
+commit = "cdf4f6253d645eae09a131227a195c5953695cc9"
+checksum = "sha256:672d6d959167d20132c7f853cf7dbd46b215c61fc2eacf0d43f4da0576a40513"
+
+[[package]]
+name = "compression"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/compression.git"
+commit = "e9824ba0673c7649df87230c028b54d420633516"
+checksum = "sha256:ea846255302a6a9df973d611c77fbb99d4b0ca88e074d9f4ac4545583c64c495"
+dependencies = ["checksum", "crypto", "data_encoding", "xxhash"]
+
+[[package]]
+name = "crypto"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/crypto.git"
+commit = "8348e7611169a8e2e3b86da826266d507dc6aaac"
+checksum = "sha256:e967aaf3b5385edc716f07b9765dba0c3c8d6771c7d31e5e518bb7bee69c89b4"
+dependencies = ["bigint", "data_encoding"]
+
+[[package]]
+name = "data_encoding"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/data_encoding.git"
+commit = "6c38dae91c7dd4b7daa98136b839694ebed1681b"
+checksum = "sha256:00512180c2b4b3d01afca3f859ea2cb84356e25fe3fa35bd99fdc85f6c1aba0f"
+dependencies = ["datetime"]
+
+[[package]]
+name = "datetime"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/datetime.git"
+commit = "368e847945b210a16dd9cbd108409171605284eb"
+checksum = "sha256:3c4a162af6d7437652871478916f94fadd18ad3320a1b1fb84dcaca010276061"
+
+[[package]]
+name = "fnv"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/fnv.git"
+commit = "d28382bfed86ff2e3b95e524292b8123e1038fe6"
+checksum = "sha256:76fcd50e79025dea2c8d44a03897fbd60a5087cfb0f35c5c333e67e2c50c2171"
+
+[[package]]
+name = "http"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/http.git"
+commit = "273a4d42507b66068bf71a2aab5033031d57f474"
+checksum = "sha256:b8437de9a50a41862c50ec871c954ac5fb9392e9bba4180513c971e717c2eef7"
+dependencies = ["async", "cancellation", "crypto", "data_encoding", "datetime", "json", "signal", "tls", "uri"]
+
+[[package]]
+name = "json"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/json.git"
+commit = "b80c82bb90f03f099e3288f5b1a11da4235c30eb"
+checksum = "sha256:fc77d8e1ec91eb79b7c230831abfb8dbb19da01d047a8f21f2118ae7a7bc523b"
+dependencies = ["fnv"]
+
+[[package]]
+name = "log"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/log.git"
+commit = "74879182468bac2f2497db04b63aa9dc68cdbf24"
+checksum = "sha256:8feacb97cdff58c4b66a2ac0364bfa84de24d8dd3a97246fe44c538c1522ff1e"
+dependencies = ["datetime", "json"]
+
+[[package]]
+name = "mime"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/mime.git"
+commit = "ada6eed26bec002d8ac0733f0e9beb8c56e1a0c9"
+checksum = "sha256:1d5be2b4df6d3ecfbf6484cb25c4f02ea76558762ef2e2958a9a0f6f2251110d"
+
+[[package]]
+name = "signal"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/signal.git"
+commit = "b7b946ca197734eca586636c33923a745bda063d"
+checksum = "sha256:d8e7643ccb6cb496e1303a5d2372813d2903706c2ba7ab3b359139117f4f2df3"
+
+[[package]]
+name = "tempfile"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/tempfile.git"
+commit = "31b9c03663c585db79af9beaeddb0effcfb7d106"
+checksum = "sha256:83e116c6b81e64ccf462a3a45a06a3945e61afa1810b94dda54a3eab445ed3b7"
+
+[[package]]
+name = "tls"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/tls.git"
+commit = "f55f908df705ba961097921e8fe4e0846188b697"
+checksum = "sha256:be81b736992430b44661f3ca3cfb72205ed2eeefb32034dcadd9af2c33ed97a6"
+dependencies = ["crypto", "data_encoding"]
+
+[[package]]
+name = "uri"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/uri.git"
+commit = "9f3752ebf24f5ff5056e5a899f7c1f4659623e18"
+checksum = "sha256:843de261e0e65717629f334bbaabb65f9a2d4f3028d730c421d7090df819beea"
+
+[[package]]
+name = "uuid"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/uuid.git"
+commit = "6fe5da115e835bf713c8091a05344ac6ed75c002"
+checksum = "sha256:4988c3d5a824c0a8317c94dea636c5a3f84c97058dc4b10feb249c84d2400cb3"
+
+[[package]]
+name = "xxhash"
+version = "0.1.2"
+source = "registry"
+registry = "https://github.com/sultan-language/index"
+git = "https://github.com/supax0/xxhash.git"
+commit = "68b7c60191c91b3bc630f19d59ea2df9b8f1be14"
+checksum = "sha256:3638062483207373fc3fe7ee56b1869b1893263f4e91ab0e01d532f67648c7a0"

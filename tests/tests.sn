@@ -2,17 +2,14 @@
 // (@@test in English); `sultanc test` finds them in every module this file
 // imports, builds one executable, and runs each test in its own process:
 //
-//     sultanc test --package-graph tests/package-graph.toml tests/tests.sn
-//
-// tests/run.sh runs them and builds every example.
+//     supax test --test tests
 استورد "additions.sn";
 استورد "decorated_routes.sn";
 استورد "decorators.sn";
 استورد "english.sn";
 استورد "extractors.sn";
-استورد "log.sn";
+استورد "diagnostics.sn";
 استورد "middleware.sn";
-استورد "modules.sn";
 استورد "json_embed_limits.sn";
 استورد "openapi.sn";
 استورد "protocols.sn";
@@ -22,3 +19,23 @@
 استورد "static.sn";
 استورد "surface.sn";
 استورد "templates.sn";
+استورد "live_english.sn";
+استورد "negotiation_english.sn";
+استورد "live.sn";
+استورد "negotiation.sn";
+استورد "csrf_english.sn";
+استورد "websocket_english.sn";
+استورد "proxies_english.sn";
+استورد "cookies_english.sn";
+استورد "files_english.sn";
+استورد "openapi_types_english.sn";
+استورد "telemetry_english.sn";
+استورد "zstd_english.sn";
+استورد "csrf.sn";
+استورد "websocket.sn";
+استورد "proxies.sn";
+استورد "cookies.sn";
+استورد "files.sn";
+استورد "openapi_types.sn";
+استورد "telemetry.sn";
+استورد "zstd.sn";

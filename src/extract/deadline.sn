@@ -1,9 +1,7 @@
-من std.http استورد
-    طلب_ويب,
-    هل_ألغي_الطلب_ويب,
-    المتبقي_لمهلة_الطلب_بالمللي;
+من ويب.نموذج استورد طلب_ويب;
+من ويب.مهلة استورد هل_ألغي_الطلب_ويب، المتبقي_لمهلة_الطلب_بالمللي;
 
-// A request's deadline (std.http deadline.sn). With NAHR_HANDLER_TIMEOUT_MS
+// A request's deadline (http.deadline). With NAHR_HANDLER_TIMEOUT_MS
 // set, a handler that runs longer is answered 503 by the server; it can stop
 // early by checking between steps, as Go handlers check ctx.Done():
 //

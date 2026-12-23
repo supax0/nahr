@@ -1,0 +1,293 @@
+// WebSocket routes: the origins they accept, subprotocols, pings, the limit
+// of live connections and what a shutdown does, over a real socket.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.net import socket_addr, tcp_stream, tcp_stream_close;
+from std.sync import arc, arc_new, arc_get;
+from std.text import contains;
+from std.time import sleep_ns;
+from http.shutdown import request_http_shutdown;
+from nahr.routing import
+    router, new_router, layer, websocket_route, websocket_route_with, websocket_route_error, sse_route,
+    limit_live_connections, live_connection_count, wait_for_live_connections;
+from nahr.handler import request;
+from nahr.middleware import request_metrics, new_request_metrics, measure_requests, metrics_text;
+from nahr.extract import path_params;
+from nahr.live import
+    websocket_connection, websocket_config, default_websocket_config, websocket_receive,
+    websocket_receive_timeout, websocket_send_text, websocket_protocol, message_text,
+    response_stream, stream_wait, stream_send_event;
+from nahr.sse import new_sse_event;
+from nahr.testing import dispatch_test, test_request, test_request_header, response_status, response_header_or_empty;
+from nahr.response import response;
+import "socket.sn";
+
+// Sends the chosen subprotocol, then every text message back.
+def echo(_state: &int, _req: &request, _params: &path_params, connection: &mutable websocket_connection): unit {
+    let chosen: string = websocket_protocol(connection);
+    let _sent: bool = websocket_send_text(connection, &chosen);
+    while (true) {
+        match websocket_receive(connection) with
+        | result.ok(message) -> { let text: string = message_text(&message); let _back: bool = websocket_send_text(connection, &text); }
+        | result.err(_) -> { return; };
+    }
+}
+
+// Sends "tick" whenever nothing came for 20 ms, and messages back.
+def push(_state: &int, _req: &request, _params: &path_params, connection: &mutable websocket_connection): unit {
+    while (true) {
+        match websocket_receive_timeout(connection, 20) with
+        | result.ok(option.some(message)) -> { let text: string = message_text(&message); let _back: bool = websocket_send_text(connection, &text); }
+        | result.ok(option.none) -> { if (!websocket_send_text(connection, &"tick")) { return; }; }
+        | result.err(_) -> { return; };
+    }
+}
+
+// An event stream that waits until it must end.
+def quiet(_state: &int, _req: &request, _params: &path_params, stream: &mutable response_stream): unit {
+    let _sent: bool = stream_send_event(stream, &new_sse_event(&"first"));
+    // As if 15 seconds had passed since the event.
+    (*stream).آخر_إرسال := (*stream).آخر_إرسال - 15000000000;
+    while (stream_wait(stream, 60000)) { }
+}
+
+def with_config(config: &websocket_config): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    let made: result uint, websocket_route_error = websocket_route_with(&mutable routes, &"/ws", config, echo);
+    match made with | result.ok(_) -> { } | result.err(_) -> { panic("websocket_route_with"); };
+    return routes;
+}
+
+def handshake(origin: string, protocols: string): request {
+    let req: mutable request = test_request(&"GET", &"/ws");
+    let _host: bool = test_request_header(&mutable req, &"host", &"chat.example:8000");
+    let _upgrade: bool = test_request_header(&mutable req, &"upgrade", &"websocket");
+    let _connection: bool = test_request_header(&mutable req, &"connection", &"Upgrade");
+    let _key: bool = test_request_header(&mutable req, &"sec-websocket-key", &"dGhlIHNhbXBsZSBub25jZQ==");
+    let _version: bool = test_request_header(&mutable req, &"sec-websocket-version", &"13");
+    if (length(origin) > 0) { let _set: bool = test_request_header(&mutable req, &"origin", &origin); };
+    if (length(protocols) > 0) { let _set: bool = test_request_header(&mutable req, &"sec-websocket-protocol", &protocols); };
+    return req;
+}
+
+def status_from(routes: &router<int>, origin: string): uint {
+    let req: request = handshake(origin, "");
+    return response_status(&dispatch_test(routes, &req));
+}
+
+// A page of another site may not open a WebSocket: the browser would send
+// this site's cookies with it.
+@@test
+def a_websocket_of_another_origin_is_refused(): unit {
+    let routes: mutable router<int> = new_router(0);
+    match websocket_route(&mutable routes, &"/ws", echo) with | result.ok(_) -> { } | result.err(_) -> { panic("websocket_route"); };
+    assert(status_from(&routes, "https://evil.example") == 403);
+    assert(status_from(&routes, "https://chat.example") == 403);
+    assert(status_from(&routes, "https://chat.example:8000.evil.example") == 403);
+    assert(status_from(&routes, "null") == 403);
+    // The server's own pages, and clients that are no browser.
+    assert(status_from(&routes, "https://chat.example:8000") == 101);
+    assert(status_from(&routes, "") == 101);
+}
+
+@@test
+def allowed_origins_may_open_a_websocket(): unit {
+    let config: mutable websocket_config = default_websocket_config();
+    config.الأصول_الموثوقة := ["https://app.example"];
+    let some: router<int> = with_config(&config);
+    assert(status_from(&some, "https://app.example") == 101);
+    assert(status_from(&some, "http://app.example") == 403);
+    assert(status_from(&some, "https://evil.example") == 403);
+    config.كل_الأصول := true;
+    let every: router<int> = with_config(&config);
+    assert(status_from(&every, "https://evil.example") == 101);
+    assert(status_from(&every, "null") == 101);
+}
+
+def chosen(protocols: string): string {
+    let config: mutable websocket_config = default_websocket_config();
+    config.البروتوكولات := ["chat.v2", "chat.v1"];
+    let req: request = handshake("", protocols);
+    let answer: response = dispatch_test(&with_config(&config), &req);
+    assert(response_status(&answer) == 101);
+    return response_header_or_empty(&answer, &"sec-websocket-protocol");
+}
+
+@@test
+def the_preferred_subprotocol_is_chosen(): unit {
+    assert(chosen("chat.v1, chat.v2") == "chat.v2");
+    assert(chosen("other, chat.v1") == "chat.v1");
+    // None in common, or none asked for: no header.
+    assert(chosen("other") == "");
+    assert(chosen("Chat.V1") == "");
+    assert(chosen("") == "");
+}
+
+def refused(origins: vector string, protocols: vector string): string {
+    let config: mutable websocket_config = default_websocket_config();
+    config.الأصول_الموثوقة := origins;
+    config.البروتوكولات := protocols;
+    let routes: mutable router<int> = new_router(0);
+    let made: result uint, websocket_route_error = websocket_route_with(&mutable routes, &"/ws", &config, echo);
+    match made with
+    | result.ok(_) -> { return "accepted"; }
+    | result.err(websocket_route_error.origin(_)) -> { return "origin"; }
+    | result.err(websocket_route_error.protocol(_)) -> { return "protocol"; }
+    | result.err(websocket_route_error.routing(_)) -> { return "routing"; };
+}
+
+@@test
+def a_wrong_websocket_config_is_an_error(): unit {
+    assert(refused(["https://app.example"], ["chat"]) == "accepted");
+    assert(refused(["app.example"], []) == "origin");
+    assert(refused(["https://app.example/"], []) == "origin");
+    assert(refused([], ["two words"]) == "protocol");
+    assert(refused([], [""]) == "protocol");
+    assert(refused([], ["chat", "chat"]) == "protocol");
+}
+
+def serve_with(config: &websocket_config): socket_addr {
+    let shared: arc<router<int> > = arc_new(with_config(config));
+    return start_server(&shared);
+}
+
+@@test
+def the_handler_sees_the_subprotocol(): unit {
+    let config: mutable websocket_config = default_websocket_config();
+    config.البروتوكولات := ["chat"];
+    let client: tcp_stream = connect_to_server(&serve_with(&config));
+    open_websocket(&client, "/ws", "Origin: http://localhost\r\nSec-WebSocket-Protocol: chat\r\n");
+    let _head: string = read_text_until(&client, "\r\n\r\n");
+    let _name: vector u8 = read_until(&client, &[0x81, 4, 0x63, 0x68, 0x61, 0x74]);   // text "chat"
+    send_server_bytes(&client, &client_frame(0x1, [0x68, 0x69]));
+    let _back: vector u8 = read_until(&client, &[0x81, 2, 0x68, 0x69]);
+}
+
+// A ping after a second of silence; without an answer the connection ends
+// with 1011, with one it goes on.
+@@test
+def a_silent_client_is_pinged_then_closed(): unit {
+    let config: mutable websocket_config = default_websocket_config();
+    config.فترة_النبض := 1;
+    config.مهلة_النبض := 1;
+    let client: tcp_stream = connect_to_server(&serve_with(&config));
+    open_websocket(&client, "/ws", "");
+    let _first: vector u8 = read_until(&client, &[0x89, 0]);
+    send_server_bytes(&client, &client_frame(0xA, []));
+    let _second: vector u8 = read_until(&client, &[0x89, 0]);
+    send_server_bytes(&client, &client_frame(0x1, [0x68, 0x69]));
+    let _back: vector u8 = read_until(&client, &[0x81, 2, 0x68, 0x69]);
+    let _third: vector u8 = read_until(&client, &[0x89, 0]);
+    let _close: vector u8 = read_until(&client, &[0x88, 14, 0x03, 0xF3]);
+}
+
+@@test
+def a_message_in_pieces_arrives_whole(): unit {
+    let config: websocket_config = default_websocket_config();
+    let client: tcp_stream = connect_to_server(&serve_with(&config));
+    open_websocket(&client, "/ws", "");
+    let whole: vector u8 = client_frame(0x1, [0x68, 0x69]);
+    for part in &whole {
+        send_server_bytes(&client, &[*part]);
+        let _slept: result int, int = sleep_ns(250000000);
+    }
+    let _back: vector u8 = read_until(&client, &[0x81, 2, 0x68, 0x69]);
+}
+
+@@test
+def a_handler_can_wait_and_send(): unit {
+    let routes: mutable router<int> = new_router(0);
+    match websocket_route(&mutable routes, &"/push", push) with | result.ok(_) -> { } | result.err(_) -> { panic("websocket_route"); };
+    let shared: arc<router<int> > = arc_new(routes);
+    let client: tcp_stream = connect_to_server(&start_server(&shared));
+    open_websocket(&client, "/push", "");
+    let _tick: vector u8 = read_until(&client, &[0x81, 4, 0x74, 0x69, 0x63, 0x6B]);
+    send_server_bytes(&client, &client_frame(0x1, [0x68, 0x69]));
+    let _back: vector u8 = read_until(&client, &[0x81, 2, 0x68, 0x69]);
+    let _again: vector u8 = read_until(&client, &[0x81, 4, 0x74, 0x69, 0x63, 0x6B]);
+}
+
+def live_app(): router<int> {
+    let config: websocket_config = default_websocket_config();
+    let routes: mutable router<int> = with_config(&config);
+    match sse_route(&mutable routes, &"/events", quiet) with | result.ok(_) -> { } | result.err(_) -> { panic("sse_route"); };
+    return routes;
+}
+
+// Waits until the server counts this many live connections.
+def wait_for_count(routes: &router<int>, count: uint): unit {
+    let tries: mutable int = 0;
+    while (live_connection_count(routes) != count) {
+        assert(tries < 100);
+        let _slept: result int, int = sleep_ns(20000000);
+        tries := tries + 1;
+    }
+}
+
+@@test
+def a_connection_over_the_limit_gets_503(): unit {
+    let routes: mutable router<int> = live_app();
+    limit_live_connections(&mutable routes, 1);
+    let metrics: request_metrics;
+    match new_request_metrics() with | result.ok(made) -> { metrics := made; } | result.err(_) -> { panic("metrics"); };
+    layer(&mutable routes, measure_requests(&metrics));
+    let shared: arc<router<int> > = arc_new(routes);
+    let address: socket_addr = start_server(&shared);
+    let first: tcp_stream = connect_to_server(&address);
+    open_websocket(&first, "/ws", "");
+    let _open: vector u8 = read_until(&first, &[0x81, 0]);
+    let second: tcp_stream = connect_to_server(&address);
+    open_websocket(&second, "/ws", "");
+    assert(contains(&read_text_until(&second, "\r\n\r\n"), &"HTTP/1.1 503"));
+    // The server keeps the refused connection for more requests, and serves
+    // no other before it ends.
+    let _second: result int, int = tcp_stream_close(second);
+    let refused_stream: string = ask_server(&address, "GET /events HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+    assert(contains(&refused_stream, &"HTTP/1.1 503"));
+    assert(contains(&refused_stream, &"retry-after: 5"));
+    // Middleware sees what the client gets.
+    let measured: string = metrics_text(&metrics);
+    assert(contains(&measured, &"http_route=\"/ws\",http_response_status_code=\"503\""));
+    assert(contains(&measured, &"http_route=\"/events\",http_response_status_code=\"503\""));
+    // The first one ends, so there is a place again.
+    send_server_bytes(&first, &client_frame(0x8, [0x03, 0xE8]));
+    wait_for_count(arc_get(&shared), 0);
+    let third: tcp_stream = connect_to_server(&address);
+    open_websocket(&third, "/ws", "");
+    let _open_again: vector u8 = read_until(&third, &[0x81, 0]);
+}
+
+// An idle event stream gets a comment, and ends when its client leaves.
+@@test
+def an_idle_event_stream_is_kept_and_ends_with_its_client(): unit {
+    let shared: arc<router<int> > = arc_new(live_app());
+    let address: socket_addr = start_server(&shared);
+    open_events(&address, arc_get(&shared));
+    wait_for_count(arc_get(&shared), 0);
+}
+
+def open_events(address: &socket_addr, routes: &router<int>): unit {
+    let client: tcp_stream = connect_to_server(address);
+    send_server_text(&client, "GET /events HTTP/1.1\r\nHost: a\r\n\r\n");
+    let _comment: string = read_text_until(&client, "data: first\n\n\r\n3\r\n:\n\n\r\n");
+    assert(live_connection_count(routes) == 1);
+    let _closed: result int, int = tcp_stream_close(client);
+}
+
+@@test
+def a_shutdown_ends_live_connections(): unit {
+    let shared: arc<router<int> > = arc_new(live_app());
+    let address: socket_addr = start_server(&shared);
+    let chat: tcp_stream = connect_to_server(&address);
+    open_websocket(&chat, "/ws", "");
+    let _open: vector u8 = read_until(&chat, &[0x81, 0]);
+    let events: tcp_stream = connect_to_server(&address);
+    send_server_text(&events, "GET /events HTTP/1.1\r\nHost: a\r\n\r\n");
+    let _first: string = read_text_until(&events, "data: first\n\n\r\n");
+    wait_for_count(arc_get(&shared), 2);
+    request_http_shutdown();
+    wait_for_live_connections(arc_get(&shared));
+    assert(live_connection_count(arc_get(&shared)) == 0);
+    let _close: vector u8 = read_until(&chat, &[0x88, 2, 0x03, 0xE9]);   // 1001 going away
+    let _end: string = read_text_until(&events, "0\r\n\r\n");
+}

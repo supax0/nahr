@@ -1,0 +1,199 @@
+// The client behind reverse proxies, and the security headers that depend on
+// the scheme it used.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.net import socket_addr;
+from std.sync import arc, arc_new;
+from std.text import contains;
+from nahr.routing import
+    router, new_router, get, layer, middleware, middleware_from_fn, next, next_run, trust_proxies, is_secure_request,
+    parse_address_range, address_range_error;
+from nahr.handler import request, from_fn;
+from nahr.extract import path_params;
+from nahr.response import response, set_header;
+from nahr.body import text_response;
+from nahr.middleware import
+    security_headers, security_headers_config, security_headers_error, default_security_headers,
+    rate_limit, rate_limit_key, client_address_key;
+from nahr.testing import
+    dispatch_test, test_request, test_request_header, test_request_remote, response_status, response_header_or_empty, response_text;
+import "socket.sn";
+
+def remote(_state: &int, req: &request, _params: &path_params): response { return text_response(200, &(*req).العنوان_البعيد); }
+
+def mark_scheme(_state: &int, req: &request, following: &next<int>): response {
+    let answer: mutable response = next_run(following, req);
+    let scheme: mutable string = "http";
+    if (is_secure_request(following)) { scheme := "https"; };
+    let _set: bool = set_header(&mutable answer, &"x-scheme", &scheme);
+    return answer;
+}
+
+def app(proxies: vector string): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    match trust_proxies(&mutable routes, &proxies) with | result.ok(_) -> { } | result.err(_) -> { panic("trust_proxies"); };
+    layer(&mutable routes, middleware_from_fn(mark_scheme));
+    match get(&mutable routes, &"/", from_fn(remote)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    return routes;
+}
+
+def ask(proxies: vector string, peer: string, forwarded: string, scheme: string): response {
+    let req: mutable request = test_request(&"GET", &"/");
+    test_request_remote(&mutable req, &peer);
+    if (length(forwarded) > 0) { let _set: bool = test_request_header(&mutable req, &"x-forwarded-for", &forwarded); };
+    if (length(scheme) > 0) { let _set: bool = test_request_header(&mutable req, &"x-forwarded-proto", &scheme); };
+    let routes: router<int> = app(proxies);
+    return dispatch_test(&routes, &req);
+}
+
+def client(proxies: vector string, peer: string, forwarded: string): string {
+    let answer: response = ask(proxies, peer, forwarded, "");
+    return response_text(&answer);
+}
+
+// Anyone can send X-Forwarded-For, so by default it changes nothing.
+@@test
+def forwarded_headers_of_a_stranger_are_ignored(): unit {
+    assert(client([], "10.0.0.1:5000", "203.0.113.9") == "10.0.0.1:5000");
+    assert(client(["10.0.0.0/8"], "198.51.100.7:5000", "203.0.113.9") == "198.51.100.7:5000");
+    let answer: response = ask(["10.0.0.0/8"], "198.51.100.7:5000", "", "https");
+    assert(response_header_or_empty(&answer, &"x-scheme") == "http");
+}
+
+@@test
+def a_trusted_proxy_names_the_client(): unit {
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "203.0.113.9") == "203.0.113.9:0");
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "203.0.113.9:4711") == "203.0.113.9:4711");
+    // What the client wrote itself is on the left.
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "1.2.3.4, 203.0.113.9") == "203.0.113.9:0");
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "1.2.3.4, 203.0.113.9, 10.0.0.2") == "203.0.113.9:0");
+    // Every address is trusted: the leftmost is the client.
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "10.0.0.3, 10.0.0.2") == "10.0.0.3:0");
+    // An entry that is no address ends the walk at the one after it.
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "203.0.113.9, unknown, 10.0.0.2") == "10.0.0.2:0");
+    assert(client(["10.0.0.0/8"], "10.0.0.1:5000", "") == "10.0.0.1:5000");
+    assert(client(["::1"], "[::1]:5000", "2001:db8::7") == "[2001:db8::7]:0");
+    assert(client(["::1"], "[::1]:5000", "[2001:db8::7]:4711") == "[2001:db8::7]:4711");
+    assert(client(["::1"], "[::1]:5000", "[2001:db8::7]") == "[2001:db8::7]:0");
+    // An IPv4 proxy on a socket for both families.
+    assert(client(["10.0.0.1"], "[::ffff:10.0.0.1]:5000", "203.0.113.9") == "203.0.113.9:0");
+}
+
+@@test
+def a_trusted_proxy_names_the_scheme(): unit {
+    let secure: response = ask(["10.0.0.1"], "10.0.0.1:5000", "203.0.113.9", "https");
+    assert(response_header_or_empty(&secure, &"x-scheme") == "https");
+    let plain: response = ask(["10.0.0.1"], "10.0.0.1:5000", "203.0.113.9", "http");
+    assert(response_header_or_empty(&plain, &"x-scheme") == "http");
+    let unknown: response = ask(["10.0.0.1"], "10.0.0.1:5000", "203.0.113.9", "gopher");
+    assert(response_header_or_empty(&unknown, &"x-scheme") == "http");
+}
+
+// Two clients behind one proxy have a budget each, and one of them cannot
+// get another by writing X-Forwarded-For itself.
+@@test
+def a_rate_limit_counts_the_client_behind_the_proxy(): unit {
+    let routes: mutable router<int> = app(["10.0.0.1"]);
+    let key: rate_limit_key<int> = client_address_key();
+    layer(&mutable routes, rate_limit(1, 60, key));
+    let status: vector uint = [
+        limited(&routes, "203.0.113.9"), limited(&routes, "203.0.113.9"),
+        limited(&routes, "1.2.3.4, 203.0.113.9"), limited(&routes, "203.0.113.10")
+    ];
+    let expected: vector uint = [200, 429, 429, 200];
+    assert(status == expected);
+}
+
+def limited(routes: &router<int>, forwarded: string): uint {
+    let req: mutable request = test_request(&"GET", &"/");
+    test_request_remote(&mutable req, &"10.0.0.1:5000");
+    let _set: bool = test_request_header(&mutable req, &"x-forwarded-for", &forwarded);
+    return response_status(&dispatch_test(routes, &req));
+}
+
+def range_refused(text: string): string {
+    match parse_address_range(&text) with
+    | result.ok(_) -> { return "accepted"; }
+    | result.err(address_range_error.invalid_form(_)) -> { return "form"; }
+    | result.err(address_range_error.host_bits_set(_)) -> { return "bits"; };
+}
+
+@@test
+def a_wrong_proxy_range_is_an_error(): unit {
+    let valid: vector string = ["10.0.0.0/8", "0.0.0.0/0", "192.0.2.1/32", "192.0.2.1", "::/0", "fd00::/8"];
+    for good in &valid { assert(range_refused(clone(good)) == "accepted"); }
+    let invalid: vector string = ["", "*", "example.com", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/x", "::/129", "10.0.0.0/8/8"];
+    for bad in &invalid { assert(range_refused(clone(bad)) == "form"); }
+    assert(range_refused("10.0.0.1/8") == "bits");
+    assert(range_refused("fd00::1/8") == "bits");
+}
+
+// Over a real socket: the client of this test is 127.0.0.1.
+@@test
+def the_server_reports_the_client_of_its_proxy(): unit {
+    let shared: arc<router<int> > = arc_new(app(["127.0.0.0/8"]));
+    let address: socket_addr = start_server(&shared);
+    let answer: string = ask_server(&address, "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 203.0.113.9\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n");
+    assert(contains(&answer, &"x-scheme: https"));
+    assert(contains(&answer, &"\r\n\r\n203.0.113.9:0"));
+}
+
+def framed(_state: &int, _req: &request, _params: &path_params): response {
+    let answer: mutable response = text_response(200, &"framed");
+    let _set: bool = set_header(&mutable answer, &"x-frame-options", &"SAMEORIGIN");
+    return answer;
+}
+
+def protected(config: &security_headers_config, path: string, scheme: string): response {
+    let routes: mutable router<int> = app(["10.0.0.1"]);
+    match get(&mutable routes, &"/framed", from_fn(framed)) with | result.ok(_) -> { } | result.err(_) -> { panic("get"); };
+    let made: result middleware<int>, security_headers_error = security_headers(config);
+    match made with | result.ok(headers) -> { layer(&mutable routes, headers); } | result.err(_) -> { panic("security_headers"); };
+    let req: mutable request = test_request(&"GET", &path);
+    test_request_remote(&mutable req, &"10.0.0.1:5000");
+    let _set: bool = test_request_header(&mutable req, &"x-forwarded-proto", &scheme);
+    return dispatch_test(&routes, &req);
+}
+
+@@test
+def security_headers_are_added(): unit {
+    let config: mutable security_headers_config = default_security_headers();
+    let plain: response = protected(&config, "/", "https");
+    assert(response_header_or_empty(&plain, &"x-content-type-options") == "nosniff");
+    assert(response_header_or_empty(&plain, &"x-frame-options") == "DENY");
+    assert(response_header_or_empty(&plain, &"referrer-policy") == "same-origin");
+    assert(response_header_or_empty(&plain, &"cross-origin-opener-policy") == "same-origin");
+    // Off until the application asks for them.
+    assert(response_header_or_empty(&plain, &"content-security-policy") == "");
+    assert(response_header_or_empty(&plain, &"strict-transport-security") == "");
+    // An error page has them too, and a handler can choose its own value.
+    assert(response_header_or_empty(&protected(&config, "/missing", "http"), &"x-frame-options") == "DENY");
+    assert(response_header_or_empty(&protected(&config, "/framed", "http"), &"x-frame-options") == "SAMEORIGIN");
+    config.سياسة_المحتوى := "default-src 'self'";
+    config.التضمين_في_إطار := "";
+    let other: response = protected(&config, "/", "http");
+    assert(response_header_or_empty(&other, &"content-security-policy") == "default-src 'self'");
+    assert(response_header_or_empty(&other, &"x-frame-options") == "");
+}
+
+// RFC 6797 7.2: not over plain http.
+@@test
+def strict_transport_security_needs_https(): unit {
+    let config: mutable security_headers_config = default_security_headers();
+    config.ثواني_النقل_الآمن := 31536000;
+    assert(response_header_or_empty(&protected(&config, "/", "http"), &"strict-transport-security") == "");
+    assert(response_header_or_empty(&protected(&config, "/", "https"), &"strict-transport-security") == "max-age=31536000");
+    config.مع_النطاقات_الفرعية := true;
+    config.التحميل_المسبق := true;
+    assert(response_header_or_empty(&protected(&config, "/", "https"), &"strict-transport-security") == "max-age=31536000; includeSubDomains; preload");
+}
+
+@@test
+def a_security_header_with_a_line_break_is_an_error(): unit {
+    let config: mutable security_headers_config = default_security_headers();
+    config.سياسة_المحتوى := "default-src 'self'\r\nset-cookie: a=b";
+    let made: result middleware<int>, security_headers_error = security_headers(&config);
+    match made with
+    | result.err(security_headers_error.invalid_value(_)) -> { }
+    | result.ok(_) -> { panic("a header value with a line break was accepted"); };
+}

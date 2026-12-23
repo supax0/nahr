@@ -6,14 +6,13 @@ SultanC: typed extractors, middleware, router composition, OpenAPI, templates,
 WebSocket and server-sent events, and an in-process test client.
 
 Every public name exists in Arabic and in English, and the two can be mixed in
-one program. Nahr runs on SultanC's standard `std.http` server: HTTP parsing,
-HTTP/2 and TLS stay in the standard library, and Nahr adds the application
-layer on top.
+one program. HTTP/1.1, HTTP/2 and TLS come from SultanC's
+[`http`](https://github.com/supax0/http) and
+[`tls`](https://github.com/supax0/tls) packages; Nahr is the application layer
+on top.
 
 > **Status:** early development (`0.1.1`). The API may still change.
-> Nahr follows SultanC's main branch and needs a SultanC tree from
-> 2026-11-28 (wave012) or later: the syntax wave, traits, and `Send` /
-> `Sync`.
+> Nahr follows SultanC's main branch and its packages, version 0.1.2.
 
 ## Contents
 
@@ -21,7 +20,6 @@ layer on top.
 - [Quick start](#quick-start)
 - [The showcase: a store over 100,000 products](#the-showcase-a-store-over-100000-products)
 - [Examples](#examples)
-- [Performance](#performance)
 - [Tests](#tests)
 - [Project layout](#project-layout)
 - [Documentation](#documentation)
@@ -37,29 +35,46 @@ layer on top.
   handler runs.
 - **Decorators:** `@protected`, `@gzipped`, `@body_limited`, `@observed` on a
   handler, and FastAPI-style routes declared on the function with `@@get_route`.
-- **Middleware:** CORS, gzip, body limits, rate limits, request IDs, JSON
-  errors, and your own, globally or per route.
-- **JSON:** derived encoders and decoders (`@@json`) with FastAPI-style 422
-  errors, and a streaming writer.
-- **HTML:** Jinja-syntax templates with auto-escaping and inheritance, static
-  files with ETags and precompressed variants, and assets embedded in the
-  binary.
-- **Live connections:** WebSocket (RFC 6455) and server-sent events, on every
-  server mode.
-- **OpenAPI 3.2:** documented routes registered through the normal router, and
-  a docs page.
-- **Serving:** an event-driven server (epoll / kqueue), a thread pool, HTTPS,
-  and HTTP/2, with uvicorn-style logs and graceful shutdown on Ctrl+C.
+- **Middleware:** CORS, compression, body limits, rate limits, request IDs,
+  JSON errors, and your own, globally or per route.
+- **CSRF protection:** requests of other sites are refused by `Sec-Fetch-Site`
+  and `Origin`, without tokens.
+- **Security headers:** `nosniff`, framing, referrer and opener policies, CSP,
+  and HSTS over HTTPS.
+- **Cookies and sessions:** signed and encrypted cookies with key rotation;
+  sessions in a store or in the cookie, with a new ID at login.
+- **Behind a proxy:** the client's address and scheme from the proxies you
+  trust, for handlers, rate limits and logs.
+- **Compression:** gzip, and zstd when enabled, chosen by `Accept-Encoding`.
+- **JSON:** encoders and decoders derived from a type (`@@derive(Json)`) with
+  FastAPI-style 422 errors, and a streaming writer.
+- **HTML:** Jinja-syntax templates with auto-escaping and inheritance, and
+  assets embedded in the binary.
+- **Static files:** ETags, `Last-Modified`, preconditions, byte ranges,
+  precompressed variants, and large files streamed from disk.
+- **Live connections:** WebSocket (RFC 6455), server-sent events and other
+  streamed responses, on every server mode.
+- **WebSocket origins and subprotocols:** other sites are refused unless
+  allowed, and the subprotocol is negotiated.
+- **Connection lifecycle:** heartbeats, a limit on live connections, and a
+  clean close at shutdown.
+- **OpenAPI 3.2:** documented routes registered through the normal router,
+  schemas made from your types, and a docs page.
+- **Metrics and traces:** Prometheus metrics and W3C trace context, with the
+  names of the OpenTelemetry conventions.
+- **Serving:** an event-driven server, a thread pool, HTTPS and HTTP/2, with
+  uvicorn-style logs and graceful shutdown on Ctrl+C.
 - **Testing:** requests dispatched in-process, without sockets.
 
 ## Quick start
 
-Nahr is built with the SultanC compiler. Put both checkouts side by side:
+Nahr needs [SultanC](https://github.com/sultan-language/sultanc) and its package
+manager, [Supax](https://github.com/sultan-language/supax). Create an
+application and add Nahr to its `Supax.toml`:
 
-```text
-work/
-├── sultanc/    the SultanC repository, built (./build.sh)
-└── nahr/       this repository
+```bash
+supax new hello && cd hello
+supax add nahr --git https://github.com/supax0/nahr
 ```
 
 A complete application, in either language:
@@ -77,20 +92,17 @@ A complete application, in either language:
 من نهر.جسم استورد رد_نصي;
 من نهر.تشغيل استورد شغل_على;
 
-عرف الصفحة_الأولى(الحالة: &عدد, الطلب: &طلب,
-                  المعاملات: &معاملات_مسار): استجابة {
-    ليكن النص: نص = «أهلا من نهر»;
-    أرجع رد_نصي(200, &النص);
+عرف الصفحة_الأولى(_الحالة: &عدد, _الطلب: &طلب,
+                  _المعاملات: &معاملات_مسار): استجابة {
+    أرجع رد_نصي(200, &«أهلا من نهر»);
 }
 
 عرف الرئيسية(): عدد {
     ليكن الموجه: متغير موجه<عدد> = أنشئ_موجها(0);
-    ليكن المسار: نص = «/»;
-    طابق جلب(&متغير الموجه, &المسار, من_دالة(الصفحة_الأولى)) مع
+    طابق جلب(&متغير الموجه, &«/», من_دالة(الصفحة_الأولى)) مع
     | نتيجة.فشل(_) -> { أرجع 1; }
     | نتيجة.نجح(_) -> { };
-    ليكن العنوان: نص = «127.0.0.1:8000»;
-    طابق شغل_على(&العنوان, &الموجه) مع
+    طابق شغل_على(&«127.0.0.1:8000», &الموجه) مع
     | نتيجة.فشل(_) -> { أرجع 2; }
     | نتيجة.نجح(الرمز) -> { أرجع الرمز; };
 }
@@ -107,20 +119,17 @@ from nahr.response import response;
 from nahr.body import text_response;
 from nahr.serve import serve_on;
 
-def home(state: &int, req: &request,
-         params: &path_params): response {
-    let body: string = "Hello from Nahr";
-    return text_response(200, &body);
+def home(_state: &int, _req: &request,
+         _params: &path_params): response {
+    return text_response(200, &"Hello from Nahr");
 }
 
 def main(): int {
     let app: mutable router<int> = new_router(0);
-    let path: string = "/";
-    match get(&mutable app, &path, from_fn(home)) with
+    match get(&mutable app, &"/", from_fn(home)) with
     | result.err(_) -> { return 1; }
     | result.ok(_) -> { };
-    let address: string = "127.0.0.1:8000";
-    match serve_on(&address, &app) with
+    match serve_on(&"127.0.0.1:8000", &app) with
     | result.err(_) -> { return 2; }
     | result.ok(code) -> { return code; };
 }
@@ -130,24 +139,17 @@ def main(): int {
 </tr>
 </table>
 
-Build and run it from the `work/` folder:
+Put it in `src/main.sn` and run it:
 
 ```bash
-(cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/hello.sn" \
-    --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/hello")
-./hello                 # http://127.0.0.1:8000
+supax run                                  # http://127.0.0.1:8000
 ```
 
-The compiler runs inside `sultanc/`, where it finds its standard library.
-`--package-graph` tells it where the `nahr` package is; Supax, SultanC's
-package manager, writes this graph itself
-([details](docs/guide.md#building-without-supax)).
-
-To run a program in the interpreter instead, without building it:
+To run one of this repository's examples:
 
 ```bash
-(cd sultanc && ./build/sultanc run --package-graph "$OLDPWD/nahr/examples/package-graph.toml" \
-    "$OLDPWD/nahr/examples/en/hello.sn")
+git clone https://github.com/supax0/nahr && cd nahr
+supax run --example en_hello               # or ar_hello, en_api, ar_store, ...
 ```
 
 ## The showcase: a store over 100,000 products
@@ -171,9 +173,8 @@ over server-sent events. Every response is checked byte for byte against the
 expected body.
 
 ```bash
-(cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/ar/store.sn" \
-    --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -b llvm -O2 -o "$OLDPWD/store")
-./store                 # http://127.0.0.1:8000
+supax build --example ar_store -- -b llvm -O2
+build/examples/ar_store           # http://127.0.0.1:8000
 ```
 
 | Route | |
@@ -185,8 +186,7 @@ expected body.
 | `GET /api/load-test/events` | the running test's report, as server-sent events |
 
 The in-page test shares the server's process, so it is a live view, not a
-benchmark. `bench/store.sh` loads the store from a separate process with the
-same body checks, and reports how many connections were actually established.
+benchmark.
 
 ## Examples
 
@@ -199,57 +199,30 @@ same body checks, and reports how many connections were actually established.
 | `ar/demo.sn` | a chat room and a live server dashboard in one binary |
 | `ar/store.sn` | the showcase above |
 
-Each file starts with the command that builds it. SultanC optimizes only
-when asked: add `-O2`, and `-b llvm` for the LLVM backend, to any build you
-measure or deploy.
-
-## Performance
-
-Measured on one machine with the same load generator (`bench/load.c`) for
-every server, `GET /plain` over keep-alive connections:
-
-- At low connection counts, Nahr matches axum and Go's `net/http`.
-- At high connection counts, Nahr is on par with Go's `net/http`, and behind
-  axum and actix. The gap is in SultanC's standard HTTP server: Nahr runs
-  within about 2% of `std.http` alone, so improvements there apply to Nahr
-  directly.
-
-Results depend on the machine, so the benchmark is meant to be run, not
-quoted:
-
-```bash
-SULTANC_ROOT="$PWD/sultanc" nahr/bench/run.sh quick                    # Nahr only
-MODES="evented std axum actix go gin fastapi node" \
-    SULTANC_ROOT="$PWD/sultanc" nahr/bench/run.sh                      # with other frameworks
-SULTANC_ROOT="$PWD/sultanc" nahr/bench/store.sh                        # the store, under load
-```
-
-Every run validates response bodies, not only status codes, and prints a
-ranking at the end. The comparison servers and what each one needs are in
-[`bench/compare`](bench/compare/README.md); the method is in
-[`bench/README.md`](bench/README.md).
+Each file starts with the command that runs it. SultanC optimizes only
+when asked: put `-- -O2`, and `-b llvm` for the LLVM backend, after any build
+you measure or deploy.
 
 ## Tests
 
 ```bash
-SULTANC_ROOT="$PWD/sultanc" nahr/tests/run.sh
+supax test --test tests
 ```
 
-The tests are `@@اختبار` (`@@test`) functions, run by `sultanc test`: they
-are built once, and each runs in its own process. They cover routing,
-middleware, decorators, extractors, WebSocket and SSE, OpenAPI, templates,
-static files, rate limits, the English names, and every public generic
-function. The script then builds all ten examples.
+The tests are `@@اختبار` (`@@test`) functions. They are built once, and each
+runs in its own process. They cover routing, middleware, decorators,
+extractors, live connections over a real socket, OpenAPI, templates, static
+files, rate limits, the English names, and every public generic function.
 
-| Variable | |
-|---|---|
-| `NAHR_INTERP=1` | run the tests in the interpreter |
-| `NAHR_TEST_FILTER=text` | run only the tests whose name contains `text` |
+```bash
+supax test --test tests websocket   # only the tests whose name contains "websocket"
+supax build --examples              # the examples
+```
 
 A failure names the test, the location and the check that failed:
 
 ```text
-فشل المسارات_المزخرفة: أرجع خطأ
+FAIL المسارات_المزخرفة: returned an error
     --> tests/decorated_routes.sn:43:5
     لم يتحقق: عدد_المسارات_المزخرفة() != 3
 ```
@@ -261,27 +234,28 @@ nahr/
 ├── src/            the framework, one directory per package (nahr.routing, nahr.json, ...)
 │   └── nahr.sn     the package root: the Arabic names of the directories
 ├── examples/       ar/ and en/ examples, and the site's templates and static files
-├── tests/          the test suite and tests/run.sh
-├── bench/          load generator, benchmark servers, comparisons, bench/run.sh
+├── tests/          the test suite
 ├── docs/           the guide
-├── tools/          package_graphs.py
-└── Supax.toml      the package manifest
+└── Supax.toml      the package manifest, and Supax.lock
 ```
 
 ## Documentation
 
 - [Guide](docs/guide.md): every package, extractors, middleware, templates,
   static files, live connections, OpenAPI, serving and logging.
-- [Benchmark](bench/README.md): what is measured and how.
-- [Changelog](CHANGELOG.md), and the [development log](docs/development-log.md)
-  with the SultanC issues found while building Nahr.
+- [Development log](docs/development-log.md): how Nahr was built, and the
+  SultanC issues found on the way.
 
 ## Known limitations
 
-- The interpreter runs one OS thread: use `serve_on` / `شغل_على` under
-  `sultanc run`, and a small catalog for the store (`NAHR_PRODUCTS=500`).
-- On Windows, the event-driven server serves one connection at a time until
-  SultanC's standard library supports IOCP.
+- Under the interpreter (`sultanc run`) every server mode works, but slowly:
+  give the store a small catalog there (`NAHR_PRODUCTS=500`).
+- A streamed response (server-sent events) needs HTTP/1.1, so an HTTPS server
+  whose router has streams does not offer HTTP/2.
+- WebSockets over TLS send no heartbeats and cannot wait for a message with a
+  timeout: the TLS connection cannot tell yet whether a message is waiting.
+- Over HTTP/2 a large static file is read into memory: only HTTP/1.1 responses
+  can be streamed.
 - A handler that blocks holds its event-loop worker; start more workers than
   cores when handlers wait on I/O.
 

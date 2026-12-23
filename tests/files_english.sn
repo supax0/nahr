@@ -1,0 +1,300 @@
+// Files of a directory: validators and preconditions (RFC 9110 13), byte
+// ranges (RFC 9110 14), and large files streamed over a real socket.
+from std.debug.assert import assert;
+from std.process import panic;
+from std.fs import write_file, truncate_file, set_file_times;
+from std.net import socket_addr, tcp_stream;
+from std.sync import arc_new;
+from std.text import texts_equal, contains, starts_with, join, from_bytes;
+from tempfile.temporary import create_temp_dir;
+from nahr.routing import router, new_router, serve_dir, serve_dir_with, static_config, default_static_config, nest, sse_route;
+from nahr.handler import request;
+from nahr.extract import path_params;
+from nahr.live import response_stream, stream_send_text;
+from nahr.response import response;
+from nahr.testing import dispatch_test, test_request, test_request_header, response_status, response_header, response_text;
+import "socket.sn";
+
+def join2(a: string, b: string): string { let parts: vector string = [a, b]; let none: string = ""; return join(&parts, &none); }
+
+// A new directory with digits.txt ("0123456789", changed at 08:49:37 on
+// 6 November 1994, the date of RFC 9110), empty.txt and a second file.
+def directory(): string {
+    let dir: string;
+    match create_temp_dir(&"nahr-files") with | result.ok(path) -> { dir := path; } | result.err(_) -> { panic("create_temp_dir"); };
+    let digits: string = join2(clone(&dir), "/digits.txt");
+    match write_file(&digits, &"0123456789") with | result.ok(_) -> { } | result.err(_) -> { panic("write_file"); };
+    match set_file_times(&digits, 784111777000000000, 784111777000000000) with | result.ok(_) -> { } | result.err(_) -> { panic("set_file_times"); };
+    match write_file(&join2(clone(&dir), "/empty.txt"), &"") with | result.ok(_) -> { } | result.err(_) -> { panic("write_file"); };
+    match write_file(&join2(clone(&dir), "/digits.txt.gz"), &"packed") with | result.ok(_) -> { } | result.err(_) -> { panic("write_file"); };
+    return dir;
+}
+
+def files(dir: &string): router<int> {
+    let routes: mutable router<int> = new_router(0);
+    match serve_dir(&mutable routes, &"/files", dir) with | result.ok(_) -> { } | result.err(_) -> { panic("serve_dir"); };
+    return routes;
+}
+
+def files_of(dir: string): router<int> { return files(&dir); }
+
+def ask(routes: &router<int>, method: string, path: string, headers: vector string): response {
+    let req: mutable request = test_request(&method, &path);
+    let i: mutable uint = 0;
+    while (i + 1 < (length(headers) as uint)) {
+        let _set: bool = test_request_header(&mutable req, &headers[i], &headers[i + 1]);
+        i := i + 2;
+    }
+    return dispatch_test(routes, &req);
+}
+
+def digits(routes: &router<int>, headers: vector string): response { return ask(routes, "GET", "/files/digits.txt", headers); }
+
+def header(res: &response, name: string): string {
+    match response_header(res, &name) with
+    | option.some(value) -> { return value; }
+    | option.none -> { return ""; };
+}
+
+def is(text: string, expected: string): bool { return texts_equal(&text, &expected); }
+
+@@test
+def a_file_has_validators_and_the_client_keeps_it(): unit {
+    let routes: router<int> = files_of(directory());
+    let whole: response = digits(&routes, []);
+    assert(response_status(&whole) == 200);
+    assert(is(header(&whole, "last-modified"), "Sun, 06 Nov 1994 08:49:37 GMT"));
+    assert(is(header(&whole, "etag"), "\"784111777000000000-10\""));
+    assert(is(header(&whole, "accept-ranges"), "bytes"));
+    let etag: string = header(&whole, "etag");
+    assert(response_status(&digits(&routes, ["if-none-match", clone(&etag)])) == 304);
+    // The weak form of it, among others.
+    assert(response_status(&digits(&routes, ["if-none-match", join2("\"x\", W/", clone(&etag))])) == 304);
+    let kept: response = digits(&routes, ["if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"]);
+    assert(response_status(&kept) == 304);
+    assert(is(header(&kept, "etag"), etag));
+    assert(is(response_text(&kept), ""));
+    assert(response_status(&digits(&routes, ["if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT"])) == 200);
+    // If-None-Match decides alone when both are there, and a date that is
+    // none is ignored.
+    assert(response_status(&digits(&routes, ["if-none-match", "\"x\"", "if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"])) == 200);
+    assert(response_status(&digits(&routes, ["if-modified-since", "yesterday"])) == 200);
+}
+
+@@test
+def a_precondition_that_fails_is_412(): unit {
+    let routes: router<int> = files_of(directory());
+    let etag: string = header(&digits(&routes, []), "etag");
+    assert(response_status(&digits(&routes, ["if-match", clone(&etag)])) == 200);
+    assert(response_status(&digits(&routes, ["if-match", "*"])) == 200);
+    assert(response_status(&digits(&routes, ["if-match", "\"x\""])) == 412);
+    // The comparison is strong.
+    assert(response_status(&digits(&routes, ["if-match", join2("W/", clone(&etag))])) == 412);
+    assert(response_status(&digits(&routes, ["if-unmodified-since", "Sun, 06 Nov 1994 08:49:37 GMT"])) == 200);
+    assert(response_status(&digits(&routes, ["if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"])) == 412);
+    // If-Match decides alone.
+    assert(response_status(&digits(&routes, ["if-match", etag, "if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"])) == 200);
+}
+
+// The body and Content-Range of a request with this Range, as "206 body range".
+def part(routes: &router<int>, range: string): string {
+    let res: response = digits(routes, ["range", range]);
+    let status: string;
+    if (response_status(&res) == 206) { status := "206 "; }
+    else if (response_status(&res) == 416) { status := "416 "; }
+    else if (response_status(&res) == 200) { status := "200 "; } else { panic("status"); };
+    return join2(status, join2(join2(response_text(&res), " "), header(&res, "content-range")));
+}
+
+@@test
+def one_byte_range_is_answered(): unit {
+    let routes: router<int> = files_of(directory());
+    assert(is(part(&routes, "bytes=0-0"), "206 0 bytes 0-0/10"));
+    assert(is(part(&routes, "bytes=2-5"), "206 2345 bytes 2-5/10"));
+    assert(is(part(&routes, "bytes=7-"), "206 789 bytes 7-9/10"));
+    assert(is(part(&routes, "bytes=-3"), "206 789 bytes 7-9/10"));
+    assert(is(part(&routes, "bytes=-30"), "206 0123456789 bytes 0-9/10"));
+    assert(is(part(&routes, "bytes=8-99"), "206 89 bytes 8-9/10"));
+    assert(is(part(&routes, "Bytes=8-99999999999999999999999999"), "206 89 bytes 8-9/10"));
+}
+
+@@test
+def a_range_outside_the_file_is_416(): unit {
+    let routes: router<int> = files_of(directory());
+    assert(is(part(&routes, "bytes=10-"), "416  bytes */10"));
+    assert(is(part(&routes, "bytes=10-12"), "416  bytes */10"));
+    assert(is(part(&routes, "bytes=99999999999999999999999999-"), "416  bytes */10"));
+    assert(is(part(&routes, "bytes=-0"), "416  bytes */10"));
+    let empty: response = ask(&routes, "GET", "/files/empty.txt", ["range", "bytes=0-"]);
+    assert(response_status(&empty) == 416);
+}
+
+@@test
+def a_range_that_is_not_understood_gives_the_whole_file(): unit {
+    let routes: router<int> = files_of(directory());
+    let whole: string = "200 0123456789 ";
+    assert(is(part(&routes, "lines=1-2"), clone(&whole)));
+    assert(is(part(&routes, "bytes=5-2"), clone(&whole)));
+    assert(is(part(&routes, "bytes=a-2"), clone(&whole)));
+    assert(is(part(&routes, "bytes=-"), clone(&whole)));
+    assert(is(part(&routes, "bytes=1"), clone(&whole)));
+    assert(is(part(&routes, "bytes=+1-2"), clone(&whole)));
+    assert(is(part(&routes, "bytes=0-1,4-5"), whole));
+    // Range means nothing for HEAD.
+    assert(response_status(&ask(&routes, "HEAD", "/files/digits.txt", ["range", "bytes=0-0"])) == 200);
+}
+
+@@test
+def if_range_asks_for_a_part_of_the_same_file_only(): unit {
+    let routes: router<int> = files_of(directory());
+    let etag: string = header(&digits(&routes, []), "etag");
+    assert(response_status(&digits(&routes, ["range", "bytes=0-0", "if-range", clone(&etag)])) == 206);
+    assert(response_status(&digits(&routes, ["range", "bytes=0-0", "if-range", join2("W/", etag)])) == 200);
+    assert(response_status(&digits(&routes, ["range", "bytes=0-0", "if-range", "\"x\""])) == 200);
+    assert(response_status(&digits(&routes, ["range", "bytes=0-0", "if-range", "Sun, 06 Nov 1994 08:49:37 GMT"])) == 206);
+    assert(response_status(&digits(&routes, ["range", "bytes=0-0", "if-range", "Sun, 06 Nov 1994 08:49:38 GMT"])) == 200);
+}
+
+@@test
+def a_packed_file_is_another_representation(): unit {
+    let dir: string = directory();
+    let config: mutable static_config = default_static_config();
+    config.مضغوطة := true;
+    let routes: mutable router<int> = new_router(0);
+    match serve_dir_with(&mutable routes, &"/files", &dir, &config) with | result.ok(_) -> { } | result.err(_) -> { panic("serve_dir_with"); };
+    let packed: response = digits(&routes, ["accept-encoding", "gzip"]);
+    assert(is(response_text(&packed), "packed"));
+    let etag: string = header(&packed, "etag");
+    assert(contains(&etag, &"-gzip\""));
+    assert(response_status(&digits(&routes, ["accept-encoding", "gzip", "if-none-match", clone(&etag)])) == 304);
+    assert(response_status(&digits(&routes, ["if-none-match", etag])) == 200);
+    // The range counts in the bytes that are sent.
+    let part_of_it: response = digits(&routes, ["accept-encoding", "gzip", "range", "bytes=0-2"]);
+    assert(is(response_text(&part_of_it), "pac"));
+    assert(is(header(&part_of_it, "content-encoding"), "gzip"));
+}
+
+// ---- large files ----
+
+// large.bin of this many bytes; zeros, without taking the space on disk.
+def with_large_file(dir: &string, size: uint): string {
+    let path: string = join2(clone(dir), "/large.bin");
+    match write_file(&path, &"start") with | result.ok(_) -> { } | result.err(_) -> { panic("write_file"); };
+    match truncate_file(&path, size) with | result.ok(_) -> { } | result.err(_) -> { panic("truncate_file"); };
+    return path;
+}
+
+// An answer in chunks: how many bytes the chunks held, or -1 when the last
+// chunk did not come.
+def chunked_size(answer: &vector u8): int {
+    let i: mutable uint = 0;
+    let end: uint = length(*answer) as uint;
+    while (i + 3 < end && !((*answer)[i] == 0x0D && (*answer)[i + 1] == 0x0A && (*answer)[i + 2] == 0x0D)) { i := i + 1; }
+    i := i + 4;
+    let total: mutable int = 0;
+    while (i < end) {
+        let size: mutable uint = 0;
+        while (i < end && (*answer)[i] != 0x0D) {
+            let digit: uint = (*answer)[i] as uint;
+            if (digit >= 0x61) { size := size * 16 + digit - 0x57; }
+            else if (digit >= 0x41) { size := size * 16 + digit - 0x37; }
+            else { size := size * 16 + digit - 0x30; };
+            i := i + 1;
+        }
+        if (size == 0) { return total; };
+        total := total + (size as int);
+        i := i + 2 + size + 2;
+    }
+    return -1;
+}
+
+def large_answer(address: &socket_addr, head: string): vector u8 {
+    let client: tcp_stream = connect_to_server(address);
+    send_server_text(&client, head);
+    return read_to_end(&client);
+}
+
+def head_of(answer: &vector u8): string {
+    let bytes: mutable vector u8 = [];
+    let i: mutable uint = 0;
+    while (i < (length(*answer) as uint) && i < 600) { append(bytes, (*answer)[i]); i := i + 1; }
+    return from_bytes(&bytes);
+}
+
+@@test
+def a_large_file_is_streamed(): unit {
+    let dir: string = directory();
+    let _path: string = with_large_file(&dir, 9437184);
+    // Below another router that has files too, to see that nesting keeps
+    // both apart.
+    let other: string = directory();
+    let routes: mutable router<int> = files(&other);
+    match nest(&mutable routes, &"/site", &files(&dir)) with | result.ok(_) -> { } | result.err(_) -> { panic("nest"); };
+    let address: socket_addr = start_server(&arc_new(routes));
+    let whole: vector u8 = large_answer(&address, "GET /site/files/large.bin HTTP/1.1\r\nHost: a\r\n\r\n");
+    let head: string = head_of(&whole);
+    assert(starts_with(&head, &"HTTP/1.1 200 "));
+    assert(contains(&head, &"transfer-encoding: chunked"));
+    assert(contains(&head, &"last-modified: "));
+    assert(contains(&head, &"\r\n10000\r\nstart"));
+    assert(chunked_size(&whole) == 9437184);
+    // A large part of it.
+    let part_of_it: vector u8 = large_answer(&address, "GET /site/files/large.bin HTTP/1.1\r\nHost: a\r\nRange: bytes=1-\r\n\r\n");
+    let part_head: string = head_of(&part_of_it);
+    assert(starts_with(&part_head, &"HTTP/1.1 206 "));
+    assert(contains(&part_head, &"content-range: bytes 1-9437183/9437184"));
+    assert(contains(&part_head, &"tart"));
+    assert(chunked_size(&part_of_it) == 9437183);
+    // A small part has its length and leaves the connection open.
+    let small: string = ask_server(&address, "GET /site/files/large.bin HTTP/1.1\r\nHost: a\r\nRange: bytes=0-4\r\nConnection: close\r\n\r\n");
+    assert(contains(&small, &"content-length: 5"));
+    assert(contains(&small, &"\r\n\r\nstart"));
+    // HTTP/1.0 has no chunks.
+    let old: vector u8 = large_answer(&address, "GET /site/files/large.bin HTTP/1.0\r\nHost: a\r\n\r\n");
+    assert(contains(&head_of(&old), &"content-length: 9437184"));
+}
+
+@@test
+def head_of_a_stream_has_no_body(): unit {
+    let dir: string = directory();
+    let _path: string = with_large_file(&dir, 9437184);
+    let routes: mutable router<int> = files(&dir);
+    match sse_route(&mutable routes, &"/events", events) with | result.ok(_) -> { } | result.err(_) -> { panic("sse_route"); };
+    let address: socket_addr = start_server(&arc_new(routes));
+    let file: string = ask_server(&address, "HEAD /files/large.bin HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert(starts_with(&file, &"HTTP/1.1 200 "));
+    assert(ends_with_head(&file));
+    let stream: string = ask_server(&address, "HEAD /events HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert(starts_with(&stream, &"HTTP/1.1 200 "));
+    assert(ends_with_head(&stream));
+}
+
+def events(_state: &int, _req: &request, _params: &path_params, stream: &mutable response_stream): unit {
+    let _sent: bool = stream_send_text(stream, &"data: 1\n\n");
+}
+
+def ends_with_head(answer: &string): bool {
+    let i: mutable uint = 0;
+    let end: uint = length(*answer) as uint;
+    while (i + 4 <= end) {
+        if ((*answer)[i] == 0x0D && (*answer)[i + 1] == 0x0A && (*answer)[i + 2] == 0x0D) { return i + 4 == end; };
+        i := i + 1;
+    }
+    return false;
+}
+
+@@test
+def a_file_that_ends_early_is_not_sent_as_complete(): unit {
+    let dir: string = directory();
+    // Larger than what the sockets of both sides hold.
+    let path: string = with_large_file(&dir, 67108864);
+    let address: socket_addr = start_server(&arc_new(files(&dir)));
+    let client: tcp_stream = connect_to_server(&address);
+    send_server_text(&client, "GET /files/large.bin HTTP/1.1\r\nHost: a\r\n\r\n");
+    let _begin: vector u8 = read_until(&client, &[0x73, 0x74, 0x61, 0x72, 0x74]);
+    match truncate_file(&path, 5) with | result.ok(_) -> { } | result.err(_) -> { panic("truncate_file"); };
+    let rest: vector u8 = read_to_end(&client);
+    let count: uint = length(rest) as uint;
+    // It never ends with the last chunk, "0" and an empty line.
+    assert(count < 5 || !(rest[count - 5] == 0x30 && rest[count - 4] == 0x0D && rest[count - 3] == 0x0A && rest[count - 2] == 0x0D));
+}

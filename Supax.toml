@@ -2,33 +2,76 @@
 name = "nahr"
 version = "0.1.1"
 description = "Nahr web framework for SultanC"
+license = "MIT"
+repository = "https://github.com/supax0/nahr"
+readme = "README.md"
+autoexamples = false
+autotests = false
 
 [package.names]
-en = "nahr"
 ar = "نهر"
 
-[imports-alias]
-routing        = { en = "routing",        ar = "توجيه" }
-handler        = { en = "handler",        ar = "معالجة" }
-extract        = { en = "extract",        ar = "استخراج" }
-response       = { en = "response",       ar = "ردود" }
-body           = { en = "body",           ar = "جسم" }
-middleware     = { en = "middleware",     ar = "وسطاء" }
-serve          = { en = "serve",          ar = "تشغيل" }
-log            = { en = "log",            ar = "سجلات" }
-live           = { en = "live",           ar = "مباشر" }
-error_handling = { en = "error_handling", ar = "أخطاء" }
-json           = { en = "json",           ar = "جسون" }
-form           = { en = "form",           ar = "نموذج" }
-extension      = { en = "extension",      ar = "سياق" }
-cookies        = { en = "cookies",        ar = "كعكات" }
-session        = { en = "session",        ar = "جلسات" }
-testing        = { en = "testing",        ar = "اختبار" }
-validation     = { en = "validation",     ar = "تحقق" }
-openapi        = { en = "openapi",        ar = "توثيق" }
-sse            = { en = "sse",            ar = "أحداث" }
-websocket      = { en = "websocket",      ar = "مقبس_ويب" }
-template       = { en = "template",       ar = "قوالب" }
-
 [lib]
-path = "src"
+path = "src/nahr.sn"
+
+[dependencies]
+compression = "0.1.2"
+data_encoding = "0.1.2"
+datetime = "0.1.2"
+fnv = "0.1.2"
+http = "0.1.2"
+json = "0.1.2"
+mime = "0.1.2"
+signal = "0.1.2"
+tls = "0.1.2"
+uri = "0.1.2"
+uuid = "0.1.2"
+crypto = "0.1.2"
+log = "0.1.2"
+
+[dev-dependencies]
+tempfile = "0.1.2"
+
+[[test]]
+name = "tests"
+path = "tests/tests.sn"
+
+[[example]]
+name = "ar_hello"
+path = "examples/ar/hello.sn"
+
+[[example]]
+name = "ar_api"
+path = "examples/ar/api.sn"
+
+[[example]]
+name = "ar_live"
+path = "examples/ar/live.sn"
+
+[[example]]
+name = "ar_site"
+path = "examples/ar/site.sn"
+
+[[example]]
+name = "ar_demo"
+path = "examples/ar/demo.sn"
+
+[[example]]
+name = "ar_store"
+path = "examples/ar/store.sn"
+
+[[example]]
+name = "en_hello"
+path = "examples/en/hello.sn"
+
+[[example]]
+name = "en_api"
+path = "examples/en/api.sn"
+
+[[example]]
+name = "en_live"
+path = "examples/en/live.sn"
+
+[[example]]
+name = "en_site"
+path = "examples/en/site.sn"

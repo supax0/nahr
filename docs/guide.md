@@ -18,8 +18,11 @@ program.
 - [Middleware](#middleware)
 - [Errors as JSON, request IDs](#errors-as-json-request-ids)
 - [Rate limiting](#rate-limiting)
+- [Behind a reverse proxy](#behind-a-reverse-proxy)
+- [Cookies and sessions](#cookies-and-sessions)
+- [Metrics and traces](#metrics-and-traces)
 - [JSON](#json)
-- [Derived JSON (`@@json`)](#derived-json-json)
+- [Derived JSON](#derived-json)
 - [HTML templates](#html-templates)
 - [Static files](#static-files)
 - [Files](#files)
@@ -28,29 +31,29 @@ program.
 - [OpenAPI](#openapi)
 - [Serving: threads, HTTPS, HTTP/2](#serving-threads-https-http2)
 - [Diagnostics](#diagnostics)
-- [Building without Supax](#building-without-supax)
+- [Building](#building)
 
 ## Packages
 
 | English | Arabic | Contents |
 |---|---|---|
-| `nahr.routing` | `نهر.توجيه` | router, method helpers, global middleware, merge/nest |
+| `nahr.routing` | `نهر.توجيه` | router, method helpers, global middleware, merge/nest, files of a directory, trusted proxies |
 | `nahr.handler` | `نهر.معالجة` | handler type and adapters, extractor-driven handlers |
 | `nahr.extract` | `نهر.استخراج` | path, query, header, body, bearer, multipart extractors |
 | `nahr.response` | `نهر.ردود` | response type, headers, results, files |
 | `nahr.body` | `نهر.جسم` | text/HTML/bytes/empty/redirect responses |
-| `nahr.middleware` | `نهر.وسطاء` | route middleware, CORS, gzip, body limit, bearer, observer |
+| `nahr.middleware` | `نهر.وسطاء` | route middleware, CORS, CSRF, security headers, compression, body limit, bearer, metrics and traces, observer |
 | `nahr.json` / `nahr.form` | `نهر.جسون` / `نهر.نموذج` | typed JSON and form extraction |
 | `nahr.extension` | `نهر.سياق` | request-local context attributes |
-| `nahr.cookies` / `nahr.session` | `نهر.كعكات` / `نهر.جلسات` | cookies, application-backed sessions |
+| `nahr.cookies` / `nahr.session` | `نهر.كعكات` / `نهر.جلسات` | cookies, signed and encrypted cookies; sessions |
 | `nahr.validation` | `نهر.تحقق` | validation helpers and validated extractors |
-| `nahr.openapi` | `نهر.توثيق` | OpenAPI 3.2.0 model, documented routes, JSON, docs page |
+| `nahr.openapi` | `نهر.توثيق` | OpenAPI 3.2.0 model, documented routes, schemas from types, JSON, docs page |
 | `nahr.sse` | `نهر.أحداث` | SSE event encoding, buffered event-stream responses |
-| `nahr.websocket` | `نهر.مقبس_ويب` | RFC 6455 handshake, frames, message assembly |
+| `nahr.websocket` | `نهر.مقبس_ويب` | the RFC 6455 opening handshake; live connections are in `nahr.live` |
 | `nahr.template` | `نهر.قوالب` | HTML templates (Jinja syntax) with auto-escaping |
 | `nahr.log` | `نهر.سجلات` | uvicorn-style diagnostics: levels, colors, access lines |
 | `nahr.live` | `نهر.مباشر` | live WebSocket connections and streamed responses |
-| `nahr.serve` | `نهر.تشغيل` | serving over `std.http`, lifecycle hooks, capabilities |
+| `nahr.serve` | `نهر.تشغيل` | serving over the `http` package, graceful shutdown, capabilities |
 | `nahr.error_handling` | `نهر.أخطاء` | application error conversion |
 | `nahr.testing` | `نهر.اختبار` | in-process requests, no sockets |
 
@@ -63,9 +66,8 @@ router unchanged. Nesting `"/"` under `"/api"` serves `"/api"`.
 
 ## Configuration as data
 
-Nahr keeps configuration in records rather than in closures: a closure that
-the router stores captures nothing but numbers and function values, so every
-handler and middleware is cheap to copy between threads.
+Nahr keeps configuration in records rather than in closures, so every handler
+and middleware is cheap to copy between threads.
 
 - A **handler** (`معالج<S>`) is a record: a run function plus a vector of text
   arguments. `من_دالة(f)` wraps the canonical
@@ -82,7 +84,7 @@ handler and middleware is cheap to copy between threads.
   `تابع_مسار`. `وسيط_من_دالة` and `وسيط_مسار_من_دالة` wrap plain functions;
   `وسيط_بمعطيات` builds configured middleware.
 - The **router** owns every route's handler. The closure it registers with
-  `std.http` captures only the route's index.
+  the `http` package captures only the route's index.
 
 Function values (decoders, validators, loaders, observers) are plain, so
 extractors and middleware built from them work as before.
@@ -130,7 +132,7 @@ type-check.
 
 Path parameters are percent-decoded and checked as UTF-8
 (`/users/%D8%B9%D9%84%D9%8A` gives `علي`); `معامل_مسار_خام` returns the raw
-segment. Query values are decoded by std. A missing or unexpected
+segment. Query values are decoded by the `http` package. A missing or unexpected
 Content-Type on JSON, form and multipart bodies is 415, other body failures
 are 400, and oversized multipart bodies are 413.
 
@@ -195,14 +197,32 @@ Route middleware wraps the routes registered so far (as axum's
 `route_layer`), so register the protected routes first.
 
 - **CORS** (`سياسة_الأصول`): an origin allow-list or `*`; returns an error
-  for `*` with credentials instead of reflecting every origin. Reflected
+  for `*` with credentials, as an origin or in the lists of methods, headers
+  and exposed headers, where a browser would read it as a name. Reflected
   origins add `Vary: Origin`; preflights answer 204 with methods, headers and
   `Access-Control-Max-Age`.
-- **gzip** (`ضغط`): honours `q=0`, `*`, and every Accept-Encoding line; skips
+- **gzip** (`ضغط`): honours `q=0`, `*`, `x-gzip`, and every Accept-Encoding line; skips
   HEAD, 1xx/204/206/304, `Cache-Control: no-transform`, encoded and
   already-compressed media; adds to `Vary` without dropping other entries,
   and weakens strong ETags.
-- **Body limit** (`حد_الجسم`): 413 above the limit. std has already read the
+- **zstd** (`ضغط_بترميزات` / `compression_with`): the same, with the codings
+  you list. `ضغط_بترميزات(1024, [ترميز_ضغط.زد_ستد(), ترميز_ضغط.جي_زيب()])` /
+  `compression_with(1024, [compression_coding.zstd(), compression_coding.gzip()])`
+  sends what the client gives the highest weight in `Accept-Encoding`, and the
+  first of the list when the weights are equal. `ضغط` stays gzip only.
+- **CSRF** (`منع_تزوير_الطلبات` / `csrf_protection`): a request that can
+  change something (any method but GET, HEAD, OPTIONS) is answered 403 when a
+  browser sent it from another site, by `Sec-Fetch-Site` or, in browsers
+  without it, by comparing `Origin` with `Host`. No token is needed in forms. It takes the
+  origins to trust besides the server's own (`https://admin.example.com`);
+  requests without either header, as from curl, pass.
+- **Security headers** (`رؤوس_الأمان` / `security_headers`): adds
+  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and
+  `Cross-Origin-Opener-Policy` from `رؤوس_أمان_افتراضية` /
+  `default_security_headers`, and never replaces a header that the handler
+  set. `سياسة_المحتوى` is the Content-Security-Policy, empty by default. HSTS
+  is off until `ثواني_النقل_الآمن` is set, and is sent over https alone.
+- **Body limit** (`حد_الجسم`): 413 above the limit. The server has already read the
   body by then, so lower the server's own limit in `إعداد` to bound memory.
 - **Bearer** (`يتطلب_حاملا`, `استخرج_رمز_حامل`): case-insensitive scheme,
   RFC 6750 token syntax, and `error="invalid_request"` / `"invalid_token"`
@@ -217,9 +237,9 @@ Route middleware wraps the routes registered so far (as axum's
 - `حول_الأخطاء` / `map_errors` calls your own function on every response with
   status 400 or above.
 - `معرف_الطلب` / `request_id` keeps a usable incoming `X-Request-Id` or
-  generates a UUID-shaped ID (unique, with no system call per request), gives it
-  to the handler on the request, and returns it on the response. These IDs are
-  for tracing and are predictable; don't use them as tokens.
+  generates a random UUID (version 4), gives it to the handler on the request,
+  and returns it on the response. The IDs are for tracing: a client can send its
+  own, so don't use them as tokens.
 
 ## Rate limiting
 
@@ -234,8 +254,120 @@ counters live in the middleware and are shared by all worker threads.
 `مفتاح_بالعنوان` / `client_address_key` gives one budget per client IP
 address; `مفتاح_عام` / `global_key` one budget for every request;
 `مفتاح_بالرأس` / `header_key` one per header value (an API key). Behind a
-reverse proxy every request comes from the proxy, so key on the header it sets
-(x-forwarded-for) instead.
+reverse proxy every request comes from the proxy: name it with `ثق_بالوكلاء`
+(next section), and `مفتاح_بالعنوان` counts the clients behind it. Don't key on
+x-forwarded-for: proxies append to the value the client sent, so a client could
+take a new budget with every request.
+
+## Behind a reverse proxy
+
+```sultan
+ليكن الوكلاء: متجه نص = [«10.0.0.0/8», «::1»];
+طابق ثق_بالوكلاء(&متغير الموجه, &الوكلاء) مع
+| نتيجة.فشل(_) -> { أرجع 1; }     // not an address or a range
+| نتيجة.نجح(_) -> { };
+```
+
+`ثق_بالوكلاء` / `trust_proxies` names the proxies in front of the server, as
+addresses or CIDR ranges; none are trusted by default. For a request from one
+of them, `X-Forwarded-For` is read from its end, past the trusted addresses,
+and the first other one is the client: handlers, rate limits, traces and the
+access log see it as the remote address. `X-Forwarded-Proto` tells whether the
+client used https (`طلب_آمن` / `is_secure_request` in a middleware). From any
+other address both headers are ignored. The `Forwarded` header (RFC 7239) and
+`X-Forwarded-Host` are not read.
+
+## Cookies and sessions
+
+A key ring signs and encrypts. Each secret has 32 bytes or more; the first one
+writes and the others only read, so a new secret goes in front of the old one
+and the old one leaves when its cookies have expired. A missing or short
+secret is an error when the ring is made. `أنشئ_سرا_عشوائيا` /
+`new_random_secret` gives a new secret to keep in the configuration.
+
+| Arabic | English | |
+|---|---|---|
+| `أنشئ_حلقة_مفاتيح(&الأسرار)` | `new_key_ring` | the key ring |
+| `عين_كعكة_موقعة`, `كعكة_موقعة` | `set_signed_cookie`, `signed_cookie` | the client can read the value, not change it (HMAC-SHA256) |
+| `عين_كعكة_مشفرة`, `كعكة_مشفرة` | `set_encrypted_cookie`, `encrypted_cookie` | the client can do neither (ChaCha20-Poly1305) |
+
+A value belongs to its cookie's name and carries the time it was written;
+reading takes the longest age accepted, in seconds (0: any). A cookie over
+4096 bytes, which browsers may drop, is an error. A cookie that was changed,
+is too old or comes from another key reads as no cookie.
+
+Sessions are built on the same rings:
+
+```sultan
+from nahr.session import
+    session_manager, new_session_manager, default_session_manager_config, memory_session_store,
+    session, open_session, session_get, session_set, renew_session, end_session, save_session;
+
+let sessions: session_manager = new_session_manager(default_session_manager_config(), memory_session_store());
+
+def login(state: &app, req: &request, _params: &path_params): response {
+    let current: mutable session;
+    match open_session(&(*state).sessions, req) with
+    | result.ok(opened) -> { current := opened; }
+    | result.err(_) -> { return text_response(503, &"Try again later"); };
+    renew_session(&mutable current);                    // a new ID at login
+    session_set(&mutable current, &"user", &"42");
+    let answer: mutable response = text_response(200, &"Welcome");
+    match save_session(&(*state).sessions, &current, &mutable answer) with
+    | result.ok(_) -> { return answer; }
+    | result.err(_) -> { return text_response(503, &"Try again later"); };
+}
+```
+
+- `أنشئ_مدير_جلسات` / `new_session_manager` keeps the values in a store and
+  only a random ID in the cookie. `مخزن_في_الذاكرة` / `memory_session_store`
+  is for one process; for a database, fill `مخزن_جلسات` / `session_store`
+  with functions that load, save and delete.
+- `أنشئ_مدير_جلسات_في_الكعكة` / `new_cookie_session_manager` keeps everything
+  in an encrypted cookie. It needs no store, holds less than 4096 bytes, and
+  the server cannot end such a session before it expires: a copy of the cookie
+  stays valid.
+- `جدد_معرف_الجلسة` / `renew_session` at login and at every change of rights,
+  so that an ID planted before the login is worth nothing (session fixation).
+  `أنه_الجلسة` / `end_session` logs out. Nothing is written before
+  `احفظ_الجلسة` / `save_session`.
+- The cookie is `nahr_session`, `Secure`, `HttpOnly` and `SameSite=Lax`, for
+  two weeks. Clear `الكعكة.آمنة` to try it over plain http.
+
+## Metrics and traces
+
+```sultan
+طابق أنشئ_مقاييس_الطلبات() مع
+| نتيجة.فشل(_) -> { أرجع 1; }
+| نتيجة.نجح(المقاييس) -> {
+    استخدم_وسيطا(&متغير الموجه, قس_الطلبات(&المقاييس));
+    ليكن _م: نتيجة طبيعي, خطأ_توجيه = سجل_مسار_المقاييس(&متغير الموجه, &«/metrics», &المقاييس);
+};
+استخدم_وسيطا(&متغير الموجه, تتبع_الطلبات(امتدادات_إلى_الخطأ()));
+```
+
+- **Metrics** (`أنشئ_مقاييس_الطلبات` / `new_request_metrics`, `قس_الطلبات` /
+  `measure_requests`, `سجل_مسار_المقاييس` / `metrics_route`):
+  `http_server_request_duration_seconds`, a histogram by method, scheme, route
+  and status, and `http_server_active_requests`, in the text format that
+  Prometheus reads. The names are those of the OpenTelemetry conventions. The
+  route is its pattern (`/users/{id}`), empty when none matches, and an unknown
+  method is `_OTHER`, so clients cannot add series at will. The duration of a
+  live connection is the time to its head. Keep `/metrics` from the public.
+  Add your own metrics to the registry of the `log` package in the field
+  `السجل`.
+- **Traces** (`تتبع_الطلبات` / `trace_requests`): every request gets a server
+  span in the trace of its `traceparent` header (W3C Trace Context), or in a new
+  one. The handler's request carries a `traceparent` of that span: send it on
+  with the calls you make. Each ended span goes to your function as one line of
+  JSON; `امتدادات_إلى_الخطأ` / `spans_to_stderr` writes it to standard error. A
+  trace that its caller does not record is passed on and not exported. The
+  span has the path without the query, which can hold secrets.
+- On a server that the public reaches directly, clear `واصل_سياق_الطلب` with
+  `تتبع_الطلبات_بإعداد` / `trace_requests_with`, so that clients do not choose
+  the trace of their requests.
+- `مسار_الطلب` / `matched_path` gives your own middleware the pattern of the
+  route that will answer.
 
 ## JSON
 
@@ -258,15 +390,18 @@ JSON with a streaming writer that inserts commas and escapes strings:
 `اكتب_مصفوفة_بـ` writes vectors with the same encoder. A writer used wrongly
 (unbalanced containers, a value where a key belongs, invalid UTF-8) answers
 500 rather than sending broken JSON. `وثيقة_جسون_إلى_نص` and `رد_جسون`
-serialize std.json documents with the same escaping.
+serialize the documents of the `json` package.
 
-## Derived JSON (`@@json`)
+## Derived JSON
 
-`@@json` on a type makes the compiler generate `to_json__T` and
-`from_json__T`. Nahr puts them on requests and responses:
+`@@derive(Json)` / `@@اشتق(جسون)`, from the `json` package, generates
+`to_json__T` and `from_json__T` for a type. Nahr puts them on requests and
+responses:
 
 ```sultan
-@@json
+import json.derive;
+
+@@derive(Json)
 struct item { name: string, price: int, tags: vector string, note: option string }
 
 match read_json_with(req, from_json__item) with
@@ -274,7 +409,7 @@ match read_json_with(req, from_json__item) with
 | result.err(rejection) -> { return rejection; };
 ```
 
-A non-JSON Content-Type is 415; a body that does not decode is 422 with
+A Content-Type other than `application/json` or a `+json` type is 415; a body that does not decode is 422 with
 `{"detail": "price: expected an integer"}` (the field path), as FastAPI answers
 validation errors.
 
@@ -332,8 +467,8 @@ html/template.
 
 registers `GET /static/{*path}` with the defaults: `index.html` for a
 folder, a 301 to add a missing trailing slash, `charset=utf-8` on text types,
-a weak ETag and 304, and 404 for missing files and for paths that could leave
-the folder. `اربط_ملفات_بإعداد` / `serve_dir_with` takes `إعداد_ملفات` /
+`ETag`, `Last-Modified` and byte ranges, and 404 for missing files and for
+paths that could leave the folder. `اربط_ملفات_بإعداد` / `serve_dir_with` takes `إعداد_ملفات` /
 `static_config`, after tower-http's ServeDir and FastAPI's StaticFiles:
 
 | field | |
@@ -345,6 +480,17 @@ the folder. `اربط_ملفات_بإعداد` / `serve_dir_with` takes `إعد�
 | `البديل` | a file served with 200 when no file matches (single-page apps) |
 
 Mounting at `«/»` serves a whole site.
+
+- **Validators:** the ETag is strong, made from the file's size and time of
+  change, so servers that share a site need copies with the same times.
+  `If-None-Match` and `If-Modified-Since` answer 304, `If-Match` and
+  `If-Unmodified-Since` 412.
+- **Ranges:** `Range: bytes=…` with one range answers 206, or 416 outside the
+  file, and `If-Range` is honoured, so players seek and downloads resume.
+  Several ranges get the whole file.
+- **Large files:** a body over 8 MiB is read and sent piece by piece on
+  HTTP/1.1, chunked, and its connection closes after it. It holds a thread of
+  its own and counts as a live connection.
 
 ## Files
 
@@ -364,6 +510,7 @@ time) gives a binary that carries its assets, as Go's `embed`:
 ```
 
 Embedded routes send the content type of the path's extension, a weak ETag and
+the Cache-Control given; a request with a matching `If-None-Match` gets 304.
 
 ## WebSocket and SSE
 
@@ -388,13 +535,41 @@ def echo(state: &app, req: &request, params: &path_params, conn: &mutable websoc
 ```
 
 - The route answers like any other, so middleware runs first (auth can refuse
-  the upgrade). After the 101 or the streamed head, std hands the socket over
+  the upgrade). After the 101 or the streamed head, the server hands the socket over
   and the handler runs on a thread of its own, so the server's workers stay
   free; Nahr closes the socket when the handler returns.
 - `استقبل_رسالة_مقبس` / `websocket_receive` answers pings, echoes a close and
   reassembles fragments; `أرسل_نصا_مقبس`, `أرسل_بايتات_مقبس`, `أغلق_مقبسا`
-  send. `أرسل_حدثا` / `stream_send_event` sends one SSE event, `أرسل_جزءا` /
+  send. A message may have 64 MiB; `اضبط_حد_الرسالة` /
+  `websocket_set_message_limit` changes that, and a longer one closes the
+  connection with 1009. `أرسل_حدثا` / `stream_send_event` sends one SSE event, `أرسل_جزءا` /
   `stream_send` any chunk; each answers false once the client is gone.
+- **Origins:** a browser opens a WebSocket from any page and sends the user's
+  cookies with it, so a handshake whose `Origin` is not the server's own is
+  answered 403. `اربط_مقبس_ويب_بإعداد` / `websocket_route_with` takes
+  `إعداد_مقبس_ويب` / `websocket_config`: list other origins in
+  `الأصول_الموثوقة`, or set `كل_الأصول` for public data. A client that sends no
+  `Origin` is no browser and may connect. Behind a proxy that changes `Host`,
+  list the public origin.
+- **Subprotocols:** `البروتوكولات` lists what the handler speaks, preferred
+  first; `بروتوكول_المقبس` / `websocket_protocol` is the one chosen.
+- **Heartbeats:** a WebSocket whose client is silent for 20 s is sent a ping
+  and ends when nothing arrives for 20 s more (`فترة_النبض`, `مهلة_النبض`; 0
+  sends none). `استقبل_رسالة_مقبس_بمهلة` / `websocket_receive_timeout` waits
+  for a message for a time, to send in between. In a stream, wait with
+  `انتظر_في_التدفق` / `stream_wait` instead of sleeping: it keeps the
+  connection alive with comments and answers false when the client has gone or
+  the server stops. Over TLS there are no heartbeats and no waiting with a
+  timeout.
+- **Limit:** each live connection holds a thread. `حدد_الاتصالات_الحية` /
+  `limit_live_connections` sets how many there may be; one more is answered
+  503 with `Retry-After`. `عدد_الاتصالات_الحية` / `live_connection_count`
+  counts them.
+- **Shutdown:** WebSockets close with 1001, streams end, and the server waits
+  for their handlers within its shutdown timeout.
+- Live routes keep working in a router that is merged or nested.
+- A streamed response needs HTTP/1.1: another version is answered 505. A
+  router with streams therefore offers only `http/1.1` over TLS.
 - Works on every server: one thread, the pool, the event loop, and HTTPS.
   `examples/ar/live.sn` and `examples/en/live.sn` use both from a browser page.
 - Underneath: handshake validation and the RFC 6455 accept key, frame rules
@@ -411,14 +586,35 @@ same prefix, so the published paths are the served paths. The document is
 serialized as OpenAPI 3.2.0. `معالج_المخطط` serializes once when created;
 `معالج_صفحة_التوثيق` serves a docs page that loads `openapi.json` relative to
 itself (`معالج_صفحة_توثيق_بمخطط` takes another URL). CONNECT and other
-non-fixed methods use 3.2's `additionalOperations`.
+non-fixed methods use 3.2's `additionalOperations`. A route with a catch-all
+(`{*path}`) can't be documented: an OpenAPI path parameter has no "/" in its
+value.
+
+Schemas come from the types that `@@derive(Json)` / `@@اشتق(جسون)` encodes, so
+the document says what the code reads and writes:
+
+```sultan
+@@derive(Json)
+struct item { name: string, price: int, note: option string }
+
+match register_type(&mutable doc, &"item", &"Item", json_schema__item()) with …
+let answer: api_response = content_response(&"200", &"The item", &"application/json", schema_ref(&"Item"));
+```
+
+`سجل_نوعا` / `register_type` takes the type's name in the source, its name in
+the document (ASCII, as OpenAPI asks) and the fields that the derive wrote. A
+field of another derived type becomes a `$ref` to it, a vector an array, and an
+option is not required and may be null. `أنواع_ناقصة` / `missing_types` names
+the types that fields use and nobody registered: check in a test that it is
+empty. An enum is the name of a case or `{"tag", "values"}`; the derive does
+not say which cases carry values, so the schema allows both for every case.
 
 ## Serving: threads, HTTPS, HTTP/2
 
 | Arabic | English | |
 |---|---|---|
 | `شغل_على(&العنوان, &الموجه)` | `serve_on` | one connection at a time |
-| `شغل_على_بأحداث(&العنوان, الموجه, الخيوط)` | `serve_on_evented` | **recommended:** std's event-driven server (epoll/kqueue), thousands of connections |
+| `شغل_على_بأحداث(&العنوان, الموجه, الخيوط)` | `serve_on_evented` | **recommended:** an event-driven server, thousands of connections |
 | `شغل_على_متوازيا(&العنوان, الموجه, العمال)` | `serve_on_parallel` | a pool of OS threads (0 = one per CPU) |
 | `شغل_آمنا_على(&العنوان, &ملف_p12, &كلمة_المرور, &الموجه)` | `serve_tls_on` | HTTPS |
 | `شغل_آمنا_على_متوازيا(…, الموجه, العمال)` | `serve_tls_on_parallel` | HTTPS on a thread pool |
@@ -427,24 +623,24 @@ non-fixed methods use 3.2's `additionalOperations`.
   poller, and worker threads (0 = one per CPU) take connections as they become
   ready, so idle keep-alive clients cost no thread. A blocking handler holds
   only its own worker, so use more workers than CPUs when handlers wait on
-  I/O. Windows falls back to one connection at a time until std has IOCP.
+  I/O. The poller is epoll on Linux, kqueue on macOS and FreeBSD, and WSAPoll
+  on Windows.
 - **Thread pool:** the workers share one listening socket, and each accepts and
   serves its own connections. The router moves into an Arc, so pass it by
-  value. `إعداد_توازي` / `parallel_config` sets the worker count and the
-  per-connection read and write timeouts (30 s by default), so an idle
-  keep-alive client is dropped instead of holding a worker.
+  value. `إعداد_توازي` / `parallel_config` sets the worker count.
+- **Timeouts:** a client has 10 s to send a request's head, and may pause for
+  30 s at most while it sends a body or takes a response; an idle keep-alive connection is closed
+  after 5 s. On the thread pool and `شغل_على` these are fixed; the event-driven
+  server takes them from `إعداد` / `server_config`.
 - **Shared state:** handlers then run on several threads at once with the same
   `&S`. Anything in `S` that changes must be a std.sync type (atomics, `قفل`).
-- **HTTP/2:** std's server answers HTTP/2 with prior knowledge (h2c) and, over
-  TLS, whatever ALPN picks (`h2` or `http/1.1`). Nahr needs no change for
-  either.
+- **HTTP/2:** the servers answer HTTP/2 with prior knowledge (h2c) and, over
+  TLS, what ALPN picks (`h2` or `http/1.1`; only `http/1.1` when the router has
+  streams). A TLS configuration that lists its own protocols keeps them.
 - **HTTPS identity:** read from a PKCS#12 file (`.p12` / `.pfx`).
-- **Interpreter:** it runs one OS thread, so use `شغل_على` under
-  `sultanc run`.
 - **What the pool speeds up:** it helps handlers that wait (I/O, sleeping,
-  other services). CPU work that allocates heavily, including std's TLS
-  handshakes, currently contends on std's allocator and gains little from more
-  threads.
+  other services). CPU work that allocates heavily, including TLS
+  handshakes, contends on the allocator and gains less from more threads.
 
 ## Diagnostics
 
@@ -470,9 +666,9 @@ for axum. With `NAHR_LOG_LEVEL=debug` the route table is printed at startup.
 
 **Graceful shutdown.** Ctrl+C or SIGTERM stops accepting connections, lets the
 requests in progress finish (their responses close the connection), and the
-serve function returns, as uvicorn and Go's `Server.Shutdown` do; a second
-Ctrl+C quits at once. Live sessions (WebSocket, streams) end with the
-process. A program that starts its own threads before serving should call
+serve function returns 0, as uvicorn and Go's `Server.Shutdown` do; a second
+Ctrl+C quits at once. WebSockets are closed with 1001 (going away), streams
+end, and the server waits for their handlers. A program that starts its own threads before serving should call
 `فعل_الإيقاف_الآمن` / `enable_graceful_shutdown` first in `main`.
 
 Settings come from the environment:
@@ -487,29 +683,23 @@ Settings come from the environment:
 | `NAHR_HANDLER_TIMEOUT_MS` | a handler running longer gets 503 and its request is cancelled |
 
 Applications log with `سجل_معلومة` / `log_info`, `سجل_تحذير` / `log_warning`,
-`سجل_عطل` / `log_error` and `سجل_تصحيح` / `log_debug`. Access lines cost about
-13% of throughput on a trivial route; the benchmark turns them off. A handler
-can check `ألغي_الطلب` / `request_cancelled` between steps when a timeout is
-set.
+`سجل_عطل` / `log_error` and `سجل_تصحيح` / `log_debug`. A handler can check
+`ألغي_الطلب` / `request_cancelled` between steps when a timeout is set.
 
-## Building without Supax
+## Building
 
-The compiler does not read `Supax.toml`: Supax, the package manager, turns
-the manifests into a package graph and passes it to the compiler with
-`--package-graph`. To build with `sultanc` alone, pass the graph Nahr ships
-for its examples (the tests and the benchmark have their own, and their
-scripts pass them):
+Nahr and the packages it uses (`http`, `json`, `tls` and others) are declared
+in `Supax.toml`; [Supax](https://github.com/sultan-language/supax), SultanC's
+package manager, fetches them, records their versions in `Supax.lock` and
+passes the compiler what it needs. In this repository:
 
 ```bash
-(cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/hello.sn" \
-    --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/hello")
+supax build --examples              # every example, in build/examples
+supax run --example en_hello        # one of them
+supax test --test tests             # the tests
+supax build --example ar_store -- -b llvm -O2   # options after -- go to the compiler
 ```
 
-The graphs say where the `nahr` package is (`src/`) and its Arabic name
-`نهر`. They are generated from the `Supax.toml` files by
-`python3 tools/package_graphs.py`; run it after changing a manifest. The
-Arabic names of Nahr's directories (`نهر.توجيه` for `nahr.routing`) are
+The Arabic names of Nahr's directories (`نهر.توجيه` for `nahr.routing`) are
 declared in the package's root file, `src/nahr.sn`
-(`module routing { ar: توجيه };`), which the compiler reads in every build.
-Without a graph, `import nahr.…` fails with
-`SULTANC-MODULE-NOT-FOUND`.
+(`module routing { ar: توجيه };`).

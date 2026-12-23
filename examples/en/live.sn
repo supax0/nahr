@@ -6,38 +6,36 @@
 //   GET /ticks     server-sent events: one "tick" event per second, 5 times
 //   GET /          a page that uses both
 //
-//     (cd sultanc && ./build/sultanc "$OLDPWD/nahr/examples/en/live.sn" --package-graph "$OLDPWD/nahr/examples/package-graph.toml" -o "$OLDPWD/live_en")
-//     ./live_en      # http://127.0.0.1:8000
+//     supax run --example en_live      # http://127.0.0.1:8000
 //
-// A live handler keeps its connection (and, on the thread pool, a worker)
-// until it returns. The event-driven server is the better fit for many
-// long-lived connections: NAHR_EVENTED=1.
+// A live handler keeps its connection until it returns, on a thread of its
+// own, so the server's workers stay free. NAHR_EVENTED=1 serves on the
+// event-driven server.
 from std.text import texts_equal, join, uint_to_text;
 from std.env import get_environment_variable;
-from std.time import sleep_ns;
-from nahr.routing import router, new_router, get, websocket_route, sse_route, routing_error;
+from nahr.routing import router, new_router, get, websocket_route, sse_route;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params;
 from nahr.response import response;
 from nahr.body import html_response;
 from nahr.live import
     websocket_connection, websocket_receive, websocket_send_text, websocket_close,
-    message_text, is_text_message, response_stream, stream_send_event;
+    message_text, is_text_message, response_stream, stream_send_event, stream_wait;
 from nahr.sse import sse_event, new_sse_event, sse_event_set_type, sse_event_set_id;
 from nahr.serve import serve_on, serve_on_parallel, serve_on_evented;
 
 struct app { name: string }
 
-def page(state: &app, req: &request, params: &path_params): response {
+def page(_state: &app, _req: &request, _params: &path_params): response {
     // The page is compiled into the binary (embed_file reads it at build time).
     let body: string = embed_file("live.html");
     return html_response(200, &body);
 }
 
 // One connection: echo every text message until "bye" or the client closes.
-def echo(state: &app, req: &request, params: &path_params, conn: &mutable websocket_connection): unit {
+def echo(_state: &app, _req: &request, _params: &path_params, conn: &mutable websocket_connection): unit {
     let hello: string = "connected to Nahr";
-    let sent: bool = websocket_send_text(conn, &hello);
+    let _sent: bool = websocket_send_text(conn, &hello);
     let running: mutable bool = true;
     while (running) {
         match websocket_receive(conn) with
@@ -62,7 +60,7 @@ def echo(state: &app, req: &request, params: &path_params, conn: &mutable websoc
 }
 
 // Five "tick" events, one a second; stops early if the client leaves.
-def ticks(state: &app, req: &request, params: &path_params, stream: &mutable response_stream): unit {
+def ticks(_state: &app, _req: &request, _params: &path_params, stream: &mutable response_stream): unit {
     let i: mutable uint = 1;
     while (i <= 5) {
         let data: string = uint_to_text(i);
@@ -71,7 +69,8 @@ def ticks(state: &app, req: &request, params: &path_params, stream: &mutable res
         sse_event_set_type(&mutable event, &kind);
         sse_event_set_id(&mutable event, &data);
         if (!stream_send_event(stream, &event)) { return; };
-        if (i < 5) { let ignored: result int, int = sleep_ns(1000000000); };
+        // False when the client has gone or the server stops.
+        if (i < 5 && !stream_wait(stream, 1000)) { return; };
         i := i + 1;
     }
 }
