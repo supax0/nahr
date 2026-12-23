@@ -11,7 +11,7 @@ one program. HTTP/1.1, HTTP/2 and TLS come from SultanC's
 [`tls`](https://github.com/supax0/tls) packages; Nahr is the application layer
 on top.
 
-> **Status:** early development (`0.1.1`). The API may still change.
+> **Status:** early development (`0.1.2`). The API may still change.
 > Nahr follows SultanC's main branch and its packages, version 0.1.2.
 
 ## Contents
