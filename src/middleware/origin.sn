@@ -3,7 +3,7 @@
 
 من عنوان_موحد استورد حلل_عنوانا_موحدا;
 
-استورد المكتبة.نصوص.مقارنة;
+استورد المكتبة.شرائح_نصية.سمات;
 
 // The origin of a request and the host it was sent to, for the checks that
 // refuse other sites (middleware/csrf.sn, routing/live.sn).

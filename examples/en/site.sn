@@ -15,12 +15,13 @@
 // Environment: NAHR_SITE (the site folder), NAHR_PORT, NAHR_RELOAD=1 to read
 // the templates again on every request while developing, NAHR_SERIAL=1 for
 // one thread.
-from std.text import texts_equal, join, trim, strip_prefix;
-from std.env import get_environment_variable;
-from std.io import println;
-from std.sync import
-    atomic_u64, atomic_u64_new, atomic_u64_load, atomic_u64_fetch_add, memory_ordering,
-    mutex, mutex_new, with_lock;
+from std.str.traits import texts_equal;
+from std.slice.join import join;
+from std.str.transform import trim, strip_prefix;
+from std.env.environment import get_environment_variable;
+from std.io.stdio.println import println;
+from std.sync.atomic import atomic_u64, atomic_u64_new, atomic_u64_load, atomic_u64_fetch_add, memory_ordering;
+from std.sync.nonpoison.mutex import mutex, mutex_new, with_lock;
 from std.time import monotonic_time_ns;
 from http.model import http_request, http_response;
 from nahr.routing import

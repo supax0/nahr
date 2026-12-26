@@ -1,8 +1,9 @@
 // Derived JSON (@@derive(Json)), files embedded in the binary, rate limits per
 // client address, request deadlines.
-من المكتبة.أخطاء استورد فشل، فشل_من;
-من المكتبة.نصوص استورد صل_النصوص;
-from std.text import texts_equal، contains;
+من المكتبة.أخطاء.فشل استورد فشل، فشل_من;
+من المكتبة.شرائح.وصل استورد صل_النصوص;
+from std.str.traits import texts_equal;
+from std.str import contains;
 import json.derive;
 from nahr.routing import router، new_router، get، post، layer، serve_embedded_with_cache;
 from nahr.handler import request، from_fn;

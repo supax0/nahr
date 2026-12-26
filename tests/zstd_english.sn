@@ -1,7 +1,8 @@
 // zstd and gzip responses, chosen by Accept-Encoding.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.text import texts_equal, from_bytes;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.str.traits import texts_equal;
+from std.string.from_bytes import from_bytes;
 from compression.zstd import zstd_decompress;
 from compression.gzip import gzip_decompress;
 from nahr.routing import router, new_router, get, layer;

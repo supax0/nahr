@@ -1,8 +1,10 @@
 // Metrics and traces of requests.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.sync import arc, arc_new, arc_get, arc_clone, mutex, mutex_new, with_lock;
-from std.text import contains, starts_with, texts_equal;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.sync import arc, arc_new, arc_get, arc_clone;
+from std.sync.nonpoison.mutex import mutex, mutex_new, with_lock;
+from std.str import contains, starts_with;
+from std.str.traits import texts_equal;
 from nahr.routing import router, new_router, get, layer, nest, middleware_from_fn, next, next_run, matched_path;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params, header;

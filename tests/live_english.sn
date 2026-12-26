@@ -1,15 +1,17 @@
 // Live connections over a real socket: a WebSocket and a stream mounted with
 // nest, the message limit, and the versions a stream refuses.
-from std.net import
-    parse_socket_addr, tcp_listener, tcp_bind, tcp_accept,
-    tcp_listener_local_addr, socket_addr, tcp_stream, tcp_connect, tcp_read, tcp_write,
-    tcp_stream_set_option, receive_timeout_ms;
+from std.net.parser import parse_socket_addr;
+from std.net.tcp import tcp_listener, tcp_bind, tcp_accept, tcp_stream, tcp_connect, tcp_read, tcp_write, tcp_stream_set_option;
+from std.net.socket_names import tcp_listener_local_addr;
+from std.net.socket_addr import socket_addr;
+from std.net.options import receive_timeout_ms;
 from std.sync import arc, arc_new, arc_get;
-from std.thread import spawn;
+from std.thread.functions import spawn;
 from std.time import sleep_ns;
-from std.text import bytes_from_text, from_bytes, contains;
-from std.debug.assert import assert;
-from std.process import panic;
+from std.string.from_bytes import bytes_from_text, from_bytes;
+from std.str import contains;
+from std.panicking import assert;
+from std.panicking import panic;
 from http.model import http_service;
 from http.limits import http_limits, default_http_limits;
 from http.transport import http_transport;

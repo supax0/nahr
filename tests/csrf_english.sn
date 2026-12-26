@@ -1,6 +1,6 @@
 // Cross-site request forgery: what the middleware accepts and refuses.
-from std.debug.assert import assert;
-from std.process import panic;
+from std.panicking import assert;
+from std.panicking import panic;
 from nahr.routing import router, new_router, get, post, layer, middleware;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params;

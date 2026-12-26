@@ -1,10 +1,11 @@
 // WebSocket routes: the origins they accept, subprotocols, pings, the limit
 // of live connections and what a shutdown does, over a real socket.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.net import socket_addr, tcp_stream, tcp_stream_close;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.net.socket_addr import socket_addr;
+from std.net.tcp import tcp_stream, tcp_stream_close;
 from std.sync import arc, arc_new, arc_get;
-from std.text import contains;
+from std.str import contains;
 from std.time import sleep_ns;
 from http.shutdown import request_http_shutdown;
 from nahr.routing import

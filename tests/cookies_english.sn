@@ -1,8 +1,10 @@
 // Signed and encrypted cookies, and the sessions built on them: what is
 // accepted and what is refused.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.text import texts_equal, from_bytes, contains;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.str.traits import texts_equal;
+from std.string.from_bytes import from_bytes;
+from std.str import contains;
 from nahr.routing import router, new_router, get;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params;

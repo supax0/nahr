@@ -1,11 +1,16 @@
 // Files of a directory: validators and preconditions (RFC 9110 13), byte
 // ranges (RFC 9110 14), and large files streamed over a real socket.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.fs import write_file, truncate_file, set_file_times;
-from std.net import socket_addr, tcp_stream;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.fs.write_file import write_file;
+from std.fs.attributes import truncate_file, set_file_times;
+from std.net.socket_addr import socket_addr;
+from std.net.tcp import tcp_stream;
 from std.sync import arc_new;
-from std.text import texts_equal, contains, starts_with, join, from_bytes;
+from std.str.traits import texts_equal;
+from std.str import contains, starts_with;
+from std.slice.join import join;
+from std.string.from_bytes import from_bytes;
 from tempfile.temporary import create_temp_dir;
 from nahr.routing import router, new_router, serve_dir, serve_dir_with, static_config, default_static_config, nest, sse_route;
 from nahr.handler import request;

@@ -11,8 +11,10 @@
 // A live handler keeps its connection until it returns, on a thread of its
 // own, so the server's workers stay free. NAHR_EVENTED=1 serves on the
 // event-driven server.
-from std.text import texts_equal, join, uint_to_text;
-from std.env import get_environment_variable;
+from std.str.traits import texts_equal;
+from std.slice.join import join;
+from std.string.number import uint_to_text;
+from std.env.environment import get_environment_variable;
 from nahr.routing import router, new_router, get, websocket_route, sse_route;
 from nahr.handler import request, from_fn;
 from nahr.extract import path_params;

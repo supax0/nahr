@@ -1,8 +1,9 @@
 // What a request may ask for and what the application may send: the JSON media
 // type, Accept-Encoding, CORS with credentials, JSON numbers, and the names in
 // an OpenAPI document.
-from std.debug.assert import assert;
-from std.text import texts_equal, contains;
+from std.panicking import assert;
+from std.str.traits import texts_equal;
+from std.str import contains;
 from json.value import json_document, json_value;
 from nahr.routing import router, new_router, get, post, layer, accepts_encoding, static_config, default_static_config, serve_dir_with;
 from nahr.handler import request, from_fn;

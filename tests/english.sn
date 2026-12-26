@@ -1,7 +1,7 @@
 // The English surface: the same router, extractors and middleware.
-from std.error import Error, error_new;
-from std.text import join;
-from std.text import texts_equal;
+from std.error.failure import Error, error_new;
+from std.slice.join import join;
+from std.str.traits import texts_equal;
 from nahr.routing import router, new_router, get, layer;
 from nahr.handler import with_extractor;
 from nahr.extract import extractor, extract_path;

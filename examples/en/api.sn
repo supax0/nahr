@@ -11,7 +11,9 @@
 // GET /openapi.json, /docs   -> OpenAPI 3.2.0 document and docs page
 //
 //     supax run --example en_api
-from std.text import texts_equal, join, repeat_text;
+from std.str.traits import texts_equal;
+from std.slice.join import join;
+from std.str.transform import repeat_text;
 from nahr.routing import router, new_router, get, layer, middleware;
 from nahr.handler import request, handler, from_fn, with_extractors;
 from nahr.extract import extractor, path_params, extract_path, extract_query;

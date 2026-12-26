@@ -1,7 +1,8 @@
 // OpenAPI schemas made from types.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.text import contains, texts_equal;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.str import contains;
+from std.str.traits import texts_equal;
 import json.derive;
 from nahr.routing import router, new_router;
 from nahr.openapi import

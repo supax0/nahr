@@ -1,10 +1,10 @@
 // The client behind reverse proxies, and the security headers that depend on
 // the scheme it used.
-from std.debug.assert import assert;
-from std.process import panic;
-from std.net import socket_addr;
+from std.panicking import assert;
+from std.panicking import panic;
+from std.net.socket_addr import socket_addr;
 from std.sync import arc, arc_new;
-from std.text import contains;
+from std.str import contains;
 from nahr.routing import
     router, new_router, get, layer, middleware, middleware_from_fn, next, next_run, trust_proxies, is_secure_request,
     parse_address_range, address_range_error;
